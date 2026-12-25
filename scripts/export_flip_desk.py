@@ -2,33 +2,33 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+NYSE_SYMBOLS = {
+    "PBF", "FIS", "KSS", "MRP", "BHF", "KEP", "TAP", "PBR", "ZIM", "M", "AA", "DIS", "BAC", "JPM"
+}
+
 
 def normalize_row(r: dict, market: str) -> dict | None:
     sym = str(r.get("sym") or r.get("symbol") or r.get("الرمز") or "").strip().upper()
-    if not sym:
+    if not sym or sym.isdigit():
         return None
 
-    price_raw = r.get("price") or r.get("السعر") or r.get("close") or 0
     try:
-        price = float(price_raw)
+        price = float(r.get("price") or r.get("السعر") or r.get("close") or 0)
     except (TypeError, ValueError):
         price = 0.0
 
-    chg_raw = r.get("chg") or r.get("change") or r.get("التغير %") or r.get("التغير") or 0
     try:
-        chg = float(chg_raw)
+        chg = float(r.get("chg") or r.get("change") or r.get("التغير %") or r.get("التغير") or 0)
     except (TypeError, ValueError):
         chg = 0.0
 
-    rvol_raw = r.get("rvol") or r.get("RVOL") or 1.0
     try:
-        rvol = float(rvol_raw)
+        rvol = float(r.get("rvol") or r.get("RVOL") or 1.0)
     except (TypeError, ValueError):
         rvol = 1.0
 
-    atr_raw = r.get("atr") or r.get("ATR") or round(max(price * 0.02, 0.05), 3)
     try:
-        atr = float(atr_raw)
+        atr = float(r.get("atr") or r.get("ATR") or round(max(price * 0.02, 0.05), 3))
     except (TypeError, ValueError):
         atr = 0.10
 
@@ -37,10 +37,10 @@ def normalize_row(r: dict, market: str) -> dict | None:
         tv = str(r["tv"])
     elif is_crypto:
         tv = f"BINANCE:{sym}"
-    elif market == "sa" or sym.isdigit():
-        tv = f"TADAWUL:{sym}"
+    elif sym in NYSE_SYMBOLS:
+        tv = f"NYSE:{sym}"
     else:
-        tv = f"NASDAQ:{sym}"
+        tv = sym
 
     return {
         "sym": sym,
@@ -60,8 +60,8 @@ def main() -> None:
 
     if src_path.exists():
         raw = json.loads(src_path.read_text(encoding="utf-8"))
-        # قراءة الأقسام المتاحة بالترتيب المفضل (أمريكي -> كريبتو -> سعودي)
-        for market in ("us", "crypto", "sa"):
+        # الأمريكي والكريبتو فقط لصفحة الفليب اليومية
+        for market in ("us", "crypto"):
             section = raw.get(market)
             if isinstance(section, dict) and isinstance(section.get("rows"), list):
                 for row in section["rows"]:
@@ -69,14 +69,12 @@ def main() -> None:
                     if item:
                         symbols.append(item)
 
-        # في حال كان الملف يحتوي مباشرة على قائمة symbols
         if not symbols and isinstance(raw.get("symbols"), list):
             for row in raw["symbols"]:
                 item = normalize_row(row, "us")
                 if item:
                     symbols.append(item)
 
-    # إبقاء أول 25 سهماً كحد أقصى حتى لا يزدحم جدول التداول
     symbols = symbols[:25]
 
     payload = {
