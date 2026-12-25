@@ -1,0 +1,37 @@
+name: Update Flip Desk Data
+
+on:
+  schedule:
+    # 11:30 UTC ≈ 06:30 EST (قبل البريماركت/الافتتاح، الاثنين–الجمعة)
+    - cron: "30 11 * * 1-5"
+  workflow_dispatch:
+
+jobs:
+  publish-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout market-screener
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generate data.json
+        run: python scripts/export_flip_desk.py
+
+      - name: Push data.json to flip-desk
+        env:
+          FLIP_DESK_TOKEN: ${{ secrets.FLIP_DESK_TOKEN }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" desk_repo
+          cp out/data.json desk_repo/data.json
+          cd desk_repo
+          if [ -n "$(git status --porcelain)" ]; then
+            git add data.json
+            git commit -m "chore: update pre-market data.json"
+            git push origin main
+          fi
