@@ -1,0 +1,59 @@
+name: TV Quad Candidate Ingest
+
+on:
+  repository_dispatch:
+    types: [tv_quad_signal]
+
+permissions:
+  contents: write
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Append closed signal to quad-candidates.json
+        env:
+          PAYLOAD: ${{ toJson(github.event.client_payload) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          path = Path("out/quad-candidates.json")
+          path.parent.mkdir(parents=True, exist_ok=True)
+          data = {"rows": []}
+          if path.exists():
+              try:
+                  data = json.loads(path.read_text(encoding="utf-8"))
+              except Exception:
+                  data = {"rows": []}
+          rows = data.get("rows") if isinstance(data, dict) else []
+          if not isinstance(rows, list):
+              rows = []
+
+          sig = json.loads(os.environ["PAYLOAD"])
+          sig.setdefault("source", "tradingview_webhook")
+          sig.setdefault("is_closed", True)
+          sig.setdefault("received_at", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+          # استبدل أي إشارة قديمة لنفس الرمز والفريم
+          key = (str(sig.get("market", "")).upper(), str(sig.get("sym", "")).upper(), str(sig.get("tf", "")))
+          rows = [
+              r for r in rows
+              if (str(r.get("market", "")).upper(), str(r.get("sym", "")).upper(), str(r.get("tf", ""))) != key
+          ]
+          rows.append(sig)
+
+          path.write_text(json.dumps({"rows": rows[-100:]}, ensure_ascii=False, indent=2), encoding="utf-8")
+          PY
+
+      - name: Commit candidate
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add out/quad-candidates.json
+          git diff --staged --quiet || git commit -m "chore: ingest closed TV quad signal"
+          git push
