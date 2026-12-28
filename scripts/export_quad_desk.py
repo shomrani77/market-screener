@@ -63,7 +63,7 @@ def _fetch_yahoo_closed_candles(symbol: str, range_str: str = "6mo", interval: s
             continue
         candles.append({"high": float(h), "low": float(l), "close": float(c)})
 
-    # استبعاد آخر شمعة لضمان الاعتماد على إغلاق سابق مؤكد
+    # استبعاد آخر شمعة لضمان إغلاق مؤكد
     return candles[:-1] if len(candles) > 1 else []
 
 
@@ -97,19 +97,11 @@ def _build_yahoo_watchlist_rows(workspace: Path) -> list[dict[str, Any]]:
     seen_keys: set[tuple[str, str]] = set()
 
     for item in items:
-        sym = str(
-            item.get("sym")
-            or item.get("symbol")
-            or item.get("الرمز")
-            or ""
-        ).strip().upper()
+        sym = str(item.get("sym") or item.get("symbol") or item.get("الرمز") or "").strip().upper()
         if not sym:
             continue
 
-        market = str(
-            item.get("market")
-            or ("SA" if sym.endswith(".SR") or sym.isdigit() else "US")
-        ).strip().upper()
+        market = str(item.get("market") or ("SA" if sym.endswith(".SR") or sym.isdigit() else "US")).strip().upper()
         if market not in {"SA", "US"}:
             continue
 
@@ -130,31 +122,32 @@ def _build_yahoo_watchlist_rows(workspace: Path) -> list[dict[str, Any]]:
         if None in (s9, s14, s40, s60):
             continue
 
-        side = "buy" if market == "SA" else ("buy" if s14 < 50 else "sell")
+        side = "buy" if market == "SA" else ("buy" if s14 <= 20 else "sell")
         pattern = _detect_pattern(candles, side)
         if not pattern:
             continue
 
         name = str(item.get("الاسم") or item.get("name") or sym).strip()
-        row: dict[str, Any] = {
-            "market": market,
-            "side": side,
-            "sym": sym,
-            "name": name,
-            "tv": f"TADAWUL:{sym}" if market == "SA" else sym,
-            "tf": "1D",
-            "price": round(candles[-1]["close"], 2),
-            "stoch_9": s9,
-            "stoch_14": s14,
-            "stoch_40": s40,
-            "stoch_60": s60,
-            "pattern": pattern,
-            "source": "yahoo_closed_no_vvm_sa" if market == "SA" else "yahoo_closed_manual_vvm_us",
-            "is_closed": True,
-            "vvm_color": "na",
-            "vvm_val": None,
-        }
-        yahoo_rows.append(row)
+        yahoo_rows.append(
+            {
+                "market": market,
+                "side": side,
+                "sym": sym,
+                "name": name,
+                "tv": f"TADAWUL:{sym}" if market == "SA" else sym,
+                "tf": "1D",
+                "price": round(candles[-1]["close"], 2),
+                "stoch_9": s9,
+                "stoch_14": s14,
+                "stoch_40": s40,
+                "stoch_60": s60,
+                "pattern": pattern,
+                "source": "yahoo_closed_quad_core",
+                "is_closed": True,
+                "vvm_color": "na",
+                "vvm_val": None,
+            }
+        )
 
     return yahoo_rows
 
@@ -187,7 +180,6 @@ def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
         merged.extend(yahoo_rows)
         sources.append("yahoo_closed_watchlist")
 
-    # إزالة التكرار مع تفضيل الصفوف القادمة من ملفات المرشحين/الـ feed
     deduped: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     for row in merged:
@@ -210,9 +202,7 @@ def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
 
 
 def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[str, Any] | None:
-    if not isinstance(row, dict):
-        return None
-    if row.get("is_closed") is not True:
+    if not isinstance(row, dict) or row.get("is_closed") is not True:
         return None
 
     market = str(row.get("market", "")).strip().upper()
@@ -238,10 +228,13 @@ def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[s
     except Exception:
         return None
 
-    if side == "buy" and not (s9 >= s14 or s14 <= 35):
-        return None
-    if side == "sell" and not (s9 <= s14 or s14 >= 65):
-        return None
+    # القاعدة الأساسية: 9 فوق 20، والباقي (14, 40, 60) تحت 20 للشراء (وعكسها للبيع)
+    if side == "buy":
+        if not (s9 > 20.0 and s14 < 20.0 and s40 < 20.0 and s60 < 20.0):
+            return None
+    else:
+        if not (s9 < 80.0 and s14 > 80.0 and s40 > 80.0 and s60 > 80.0):
+            return None
 
     out = dict(row)
     out["market"] = market
@@ -252,6 +245,7 @@ def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[s
     out["stoch_14"] = s14
     out["stoch_40"] = s40
     out["stoch_60"] = s60
+    out["quad_rule"] = "s9_gt_20_others_lt_20" if side == "buy" else "s9_lt_80_others_gt_80"
 
     if market == "SA":
         out["vvm_required"] = False
@@ -303,6 +297,7 @@ def main() -> int:
     payload = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": src_label,
+        "quad_rule": "buy: s9>20 & s14,s40,s60<20 | sell: s9<80 & s14,s40,s60>80",
         "sa_vvm_required": False,
         "us_vvm_required": us_vvm_required,
         "rejected_count": rejected,
