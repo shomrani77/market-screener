@@ -168,6 +168,8 @@ def _build_yahoo_watchlist_rows(
         "fetch_errors": {},
         "failed_candle": 0,
         "failed_coil": 0,
+        "ready_reversal_count": 0,
+        "coil_watch_count": 0,
         "closest_candidates": [],
     }
     sa_snapshots: list[dict[str, Any]] = []
@@ -226,7 +228,7 @@ def _build_yahoo_watchlist_rows(
             under_20_count = sum(1 for v in (s9, s14, s40, s60) if v < 20.0)
             avg_stoch = round((s9 + s14 + s40 + s60) / 4.0, 2)
             candle_ok = _is_sa_watch_candle(candles)
-            near_coil = under_20_count >= 2 or s14 <= 30.0 or s60 <= 30.0
+            coil_ok = under_20_count >= 3
 
             sa_snapshots.append(
                 {
@@ -241,15 +243,18 @@ def _build_yahoo_watchlist_rows(
 
             if not candle_ok:
                 sa_diag["failed_candle"] += 1
-            elif not near_coil:
+            if not coil_ok:
                 sa_diag["failed_coil"] += 1
-            else:
-                if under_20_count == 4:
-                    watch_tier = "DEEP_COIL"
-                elif under_20_count >= 3 or (s14 <= 25.0 and s40 <= 25.0 and s60 <= 25.0):
-                    watch_tier = "NEAR_COIL"
+
+            if coil_ok:
+                if candle_ok:
+                    watch_status = "READY_REVERSAL"
+                    sa_diag["ready_reversal_count"] += 1
                 else:
-                    watch_tier = "EARLY_WATCH"
+                    watch_status = "COIL_WATCH"
+                    sa_diag["coil_watch_count"] += 1
+
+                watch_tier = "DEEP_COIL" if under_20_count == 4 else "NEAR_COIL"
 
                 sa_watch_rows.append(
                     {
@@ -266,9 +271,13 @@ def _build_yahoo_watchlist_rows(
                         "stoch_60": s60,
                         "avg_stoch": avg_stoch,
                         "under_20_count": under_20_count,
+                        "candle_ok": candle_ok,
+                        "watch_status": watch_status,
                         "watch_tier": watch_tier,
                         "pattern": pattern or "NONE",
-                        "candle_pattern": candle_pattern or "GREEN_HIGHER_CLOSE",
+                        "candle_pattern": candle_pattern or (
+                            "GREEN_HIGHER_CLOSE" if candle_ok else "AWAITING_CONFIRMATION"
+                        ),
                         "source": "yahoo_closed_sa_watch",
                         "is_closed": True,
                     }
@@ -308,10 +317,18 @@ def _build_yahoo_watchlist_rows(
         yahoo_rows.append(row)
 
     sa_watch_rows.sort(
-        key=lambda r: (-int(r.get("under_20_count", 0)), float(r.get("avg_stoch", 999.0)))
+        key=lambda r: (
+            0 if r.get("candle_ok") else 1,
+            -int(r.get("under_20_count", 0)),
+            float(r.get("avg_stoch", 999.0)),
+        )
     )
     sa_snapshots.sort(
-        key=lambda r: (-int(r.get("under_20_count", 0)), float(r.get("avg_stoch", 999.0)))
+        key=lambda r: (
+            0 if r.get("candle_ok") else 1,
+            -int(r.get("under_20_count", 0)),
+            float(r.get("avg_stoch", 999.0)),
+        )
     )
     sa_diag["closest_candidates"] = sa_snapshots[:5]
     return yahoo_rows, sa_watch_rows, sa_diag
@@ -528,7 +545,7 @@ def main() -> int:
     watch_payload = {
         "updated_at": updated_at,
         "market": "SA",
-        "rule": "ranked_watch: (under_20_count>=2 or s14<=30 or s60<=30) + green_higher_close (upper_wick<=35%)",
+        "rule": "coil_watch: under_20_count>=3 (READY_REVERSAL if candle_ok else COIL_WATCH)",
         "count": len(sa_watch_rows),
         "scanned_sa": sa_diag["total_sa_symbols"],
         "diagnostics": sa_diag,
@@ -541,8 +558,7 @@ def main() -> int:
 
     print(
         f"Wrote {len(filtered)} Quad rows and {len(sa_watch_rows)} SA watch rows "
-        f"(scanned_sa={sa_diag['total_sa_symbols']}, fetched_ok={sa_diag['fetched_ok']}, "
-        f"failed_candle={sa_diag['failed_candle']}, failed_coil={sa_diag['failed_coil']}, "
+        f"(ready={sa_diag['ready_reversal_count']}, coil_watch={sa_diag['coil_watch_count']}, "
         f"rejected={rejected}, source={src_label}) to {out_path}"
     )
     return 0
