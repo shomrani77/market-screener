@@ -1,8 +1,84 @@
 {
-  "updated_at": "2026-12-28T18:49:25Z",
+  "updated_at": "2026-12-28T18:55:15Z",
   "market": "SA",
   "rule": "ranked_watch: (under_20_count>=2 or s14<=30 or s60<=30) + green_higher_close (upper_wick<=35%)",
   "count": 0,
+  "scanned_sa": 15,
+  "diagnostics": {
+    "total_sa_symbols": 15,
+    "fetched_ok": 15,
+    "short_history": 0,
+    "fetch_errors": {},
+    "failed_candle": 15,
+    "failed_coil": 0,
+    "closest_candidates": [
+      {
+        "sym": "2280",
+        "name": "Almarai Co.",
+        "avg_stoch": 1.65,
+        "under_20_count": 4,
+        "candle_ok": false,
+        "stoch": [
+          0.76,
+          0.55,
+          0.38,
+          4.9
+        ]
+      },
+      {
+        "sym": "1140",
+        "name": "Bank Albilad",
+        "avg_stoch": 2.44,
+        "under_20_count": 4,
+        "candle_ok": false,
+        "stoch": [
+          3.85,
+          3.05,
+          1.94,
+          0.9
+        ]
+      },
+      {
+        "sym": "1050",
+        "name": "Banque Saudi Fransi",
+        "avg_stoch": 11.44,
+        "under_20_count": 4,
+        "candle_ok": false,
+        "stoch": [
+          16.35,
+          9.09,
+          6.59,
+          13.71
+        ]
+      },
+      {
+        "sym": "1120",
+        "name": "Al Rajhi Bank",
+        "avg_stoch": 14.76,
+        "under_20_count": 3,
+        "candle_ok": false,
+        "stoch": [
+          23.53,
+          14.04,
+          6.56,
+          14.89
+        ]
+      },
+      {
+        "sym": "1150",
+        "name": "Alinma Bank",
+        "avg_stoch": 20.28,
+        "under_20_count": 2,
+        "candle_ok": false,
+        "stoch": [
+          30.38,
+          26.09,
+          14.2,
+          10.46
+        ]
+      }
+    ]
+  },
   "top_candidates": [],
   "rows": []
 }
