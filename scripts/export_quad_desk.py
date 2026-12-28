@@ -20,6 +20,40 @@ def first_present(d: dict, keys: list):
     return None
 
 
+def eval_quad_rule(row: dict, market: str) -> tuple[bool, str]:
+    """
+    تقييم شرط Quad Rotation من قيم الستوكاستيك (إن وُجدت):
+    شراء (SA & US): stoch_14 < 20 and stoch_40 < 20 and stoch_60 < 20 and stoch_9 >= 20 + (div/hl)
+    بيع (US فقط):   stoch_14 > 80 and stoch_40 > 80 and stoch_60 > 80 and stoch_9 <= 80 + (div/lh)
+    """
+    side = str(row.get("side") or "buy").strip().lower()
+    if market == "sa":
+        side = "buy"  # السوق السعودي شراء فقط
+
+    s9 = row.get("stoch_9")
+    s14 = row.get("stoch_14")
+    s40 = row.get("stoch_40")
+    s60 = row.get("stoch_60")
+    pattern = str(row.get("pattern") or "").strip().upper()  # DIV / HL / LH
+
+    if all(v is not None for v in (s9, s14, s40, s60)):
+        try:
+            s9, s14, s40, s60 = float(s9), float(s14), float(s40), float(s60)
+            if side == "buy":
+                stoch_ok = (s14 < 20 and s40 < 20 and s60 < 20 and s9 >= 20)
+                pat_ok = pattern in ("DIV", "BULL_DIV", "HL", "HIGHER_LOW", "BOTH")
+                return (stoch_ok and pat_ok), "buy"
+            elif side == "sell" and market == "us":
+                stoch_ok = (s14 > 80 and s40 > 80 and s60 > 80 and s9 <= 80)
+                pat_ok = pattern in ("DIV", "BEAR_DIV", "LH", "LOWER_HIGH", "BOTH")
+                return (stoch_ok and pat_ok), "sell"
+        except (TypeError, ValueError):
+            pass
+
+    # في حال أرسل TradingView النتيجة الجاهزة quad_ok مباشرة
+    return bool(row.get("quad_ok", False)), side
+
+
 def normalize_row(row: dict, default_market: str | None = None) -> dict | None:
     raw_mkt = str(row.get("market") or row.get("exchange") or default_market or "").strip().lower()
     if "tadawul" in raw_mkt or raw_mkt in ("sa", "ksa", "tasi"):
@@ -41,7 +75,9 @@ def normalize_row(row: dict, default_market: str | None = None) -> dict | None:
     tf = str(row.get("tf") or ("1D" if market == "sa" else "5m"))
     price = first_present(row, ["price", "last", "close", "c"])
 
-    quad_ok = bool(row.get("quad_ok", False))
+    quad_ok, side = eval_quad_rule(row, market)
+    pattern = str(row.get("pattern") or "—").strip().upper()
+
     vvm_color = str(row.get("vvm_color", "neutral")).strip().lower()
     if vvm_color not in ("green", "red", "neutral"):
         vvm_color = "neutral"
@@ -54,11 +90,13 @@ def normalize_row(row: dict, default_market: str | None = None) -> dict | None:
 
     return {
         "market": market,
+        "side": side,
         "sym": sym_str,
         "tv": tv,
         "tf": tf,
         "price": price,
         "quad_ok": quad_ok,
+        "pattern": pattern,
         "vvm_color": vvm_color,
         "vvm_val": vvm_val,
     }
@@ -77,8 +115,6 @@ def extract_rows(payload) -> list:
 
 def main():
     root = Path(os.getenv("GITHUB_WORKSPACE", ".")).resolve()
-
-    # 1) الأولوية لإشارات TradingView / Webhook الفعلية
     signals_data = (
         load_json_safe(root / "out" / "quad_signals.json", {})
         or load_json_safe(root / "quad_signals.json", {})
@@ -87,82 +123,18 @@ def main():
 
     rows = []
     seen = set()
-
-    if raw_signals:
-        for r in raw_signals:
-            if isinstance(r, dict):
-                norm = normalize_row(r)
-                if norm:
-                    key = (norm["market"], norm["sym"])
-                    if key not in seen:
-                        seen.add(key)
-                        rows.append(norm)
-    else:
-        # 2) تغذية احتياطية من sa-data.json و data.json بدون صفوف NONE
-        sa_data = (
-            load_json_safe(root / "out" / "sa-data.json", {})
-            or load_json_safe(root / "sa-data.json", {})
-        )
-        us_data = (
-            load_json_safe(root / "out" / "data.json", {})
-            or load_json_safe(root / "data.json", {})
-        )
-
-        sa_rows = extract_rows(sa_data)
-        if not sa_rows and isinstance(us_data, dict) and isinstance(us_data.get("sa"), list):
-            sa_rows = us_data["sa"]
-
-        for item in sa_rows:
-            if not isinstance(item, dict):
-                continue
-            norm = normalize_row(
-                {
-                    "market": "sa",
-                    "sym": first_present(item, ["sym", "symbol", "code", "ticker"]),
-                    "tf": "1D",
-                    "price": first_present(item, ["price", "last", "close"]),
-                    "quad_ok": False,
-                    "vvm_color": "neutral",
-                    "vvm_val": None,
-                },
-                default_market="sa",
-            )
+    for r in raw_signals:
+        if isinstance(r, dict):
+            norm = normalize_row(r)
             if norm:
-                key = (norm["market"], norm["sym"])
+                key = (norm["market"], norm["sym"], norm["side"])
                 if key not in seen:
                     seen.add(key)
                     rows.append(norm)
-                if len([x for x in rows if x["market"] == "sa"]) >= 5:
-                    break
-
-        us_rows = extract_rows(us_data)
-        for item in us_rows:
-            if not isinstance(item, dict):
-                continue
-            norm = normalize_row(
-                {
-                    "market": "us",
-                    "sym": first_present(item, ["sym", "symbol", "ticker", "code"]),
-                    "tv": first_present(item, ["tv", "tv_symbol"]),
-                    "tf": "5m",
-                    "price": first_present(item, ["price", "last", "close"]),
-                    "quad_ok": False,
-                    "vvm_color": "neutral",
-                    "vvm_val": None,
-                },
-                default_market="us",
-            )
-            if norm:
-                key = (norm["market"], norm["sym"])
-                if key not in seen:
-                    seen.add(key)
-                    rows.append(norm)
-                if len([x for x in rows if x["market"] == "us"]) >= 5:
-                    break
 
     payload = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source": "quad_signals.json" if raw_signals else "fallback_screener",
+        "source": "quad_signals.json" if raw_signals else "empty",
         "rows": rows,
     }
 
