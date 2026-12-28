@@ -2,7 +2,7 @@ name: Update Flip Desk Data
 
 on:
   schedule:
-    # 11:30 UTC ≈ 06:30 EST (قبل البريماركت/الافتتاح، الاثنين–الجمعة)
+    # 11:30 UTC ≈ 06:30 EST (قبل البريماركت/الافتتاح، الاثنين-الجمعة)
     - cron: "30 11 * * 1-5"
   workflow_dispatch:
 
@@ -21,7 +21,7 @@ jobs:
       - name: Generate data.json
         run: python scripts/export_flip_desk.py
 
-      - name: Push data.json to flip-desk
+      - name: Push data to flip-desk
         env:
           FLIP_DESK_TOKEN: ${{ secrets.FLIP_DESK_TOKEN }}
         run: |
@@ -29,9 +29,10 @@ jobs:
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" desk_repo
           cp out/data.json desk_repo/data.json
+          cp out/sa-data.json desk_repo/sa-data.json
           cd desk_repo
           if [ -n "$(git status --porcelain)" ]; then
-            git add data.json
-            git commit -m "chore: update pre-market data.json"
+            git add data.json sa-data.json
+            git commit -m "chore: update pre-market and SA data"
             git push origin main
           fi
