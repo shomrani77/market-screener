@@ -135,15 +135,18 @@ def _build_message(workspace: Path) -> str:
     if not isinstance(watch_rows, list):
         watch_rows = []
 
+    watch_count = len(watch_rows)
     ready_count = sum(
         1 for r in watch_rows if isinstance(r, dict) and r.get("watch_status") == "READY_REVERSAL"
     )
+
+    sa_watch_tag = f" (🐎 {watch_count} مراقبة)" if watch_count > 0 else ""
 
     lines = [
         "⚡ <b>Flip Desk Updated</b> — الرادار جاهز!",
         "━━━━━━━━━━━━━━━━━━━━",
         f"🇺🇸 US Desk: <b>{us_count}</b>",
-        f"🇸🇦 TASI Desk: <b>{sa_count}</b>",
+        f"🇸🇦 TASI Desk: <b>{sa_count}</b>{sa_watch_tag}",
         f"🎯 Quad + VVM الصارم: <b>{quad_count}</b>",
         "",
     ]
@@ -167,6 +170,7 @@ def _build_message(workspace: Path) -> str:
             '• US Desk: <a href="https://shomrani77.github.io/flip-desk/">flip-desk</a>',
             '• TASI Desk: <a href="https://shomrani77.github.io/flip-desk/sa.html">sa.html</a>',
             '• Quad Radar: <a href="https://shomrani77.github.io/flip-desk/quad.html">quad.html</a>',
+            '• SA Watch JSON: <a href="https://shomrani77.github.io/flip-desk/quad-sa-watch.json">quad-sa-watch.json</a>',
         ]
     )
     return "\n".join(lines)
