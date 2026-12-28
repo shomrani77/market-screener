@@ -136,6 +136,62 @@ def _stoch_k(candles: list[dict[str, float]], period: int) -> float | None:
     return round(((win[-1]["close"] - lo) / (hi - lo)) * 100.0, 2)
 
 
+def _compute_atr(candles: list[dict[str, float]], period: int = 14) -> float | None:
+    if len(candles) < period + 1:
+        return None
+    trs: list[float] = []
+    for i in range(1, len(candles)):
+        curr = candles[i]
+        prev_close = candles[i - 1]["close"]
+        tr = max(
+            curr["high"] - curr["low"],
+            abs(curr["high"] - prev_close),
+            abs(curr["low"] - prev_close),
+        )
+        trs.append(tr)
+    if len(trs) < period:
+        return None
+    atr = sum(trs[-period:]) / period
+    return round(atr, 4)
+
+
+def _compute_trade_plan(
+    candles: list[dict[str, float]], watch_status: str, price: float
+) -> dict[str, Any]:
+    atr = _compute_atr(candles, period=14)
+    if atr is None or atr <= 0:
+        atr = max(round(price * 0.025, 2), 0.05)
+
+    curr = candles[-1]
+    swing_low = min(c["low"] for c in candles[-5:]) if len(candles) >= 5 else curr["low"]
+
+    if watch_status == "READY_REVERSAL":
+        plan_type = "MARKET_OR_CLOSE_ENTRY"
+        entry = round(price, 2)
+        stop = round(min(swing_low - (0.35 * atr), entry - (1.25 * atr)), 2)
+        risk = max(entry - stop, 0.05)
+        tp1 = round(entry + (1.5 * risk), 2)
+        tp2 = round(entry + (2.5 * risk), 2)
+    else:
+        plan_type = "CONDITIONAL_TRIGGER"
+        entry = round(max(curr["high"] + 0.02, price + (0.35 * atr)), 2)
+        stop = round(min(swing_low - (0.35 * atr), entry - (1.5 * atr)), 2)
+        risk = max(entry - stop, 0.05)
+        tp1 = round(entry + (1.5 * risk), 2)
+        tp2 = round(entry + (2.5 * risk), 2)
+
+    rr_tp1 = round((tp1 - entry) / max(entry - stop, 0.01), 2)
+    return {
+        "plan_type": plan_type,
+        "entry": entry,
+        "stop": stop,
+        "tp1": tp1,
+        "tp2": tp2,
+        "rr_tp1": rr_tp1,
+        "atr": round(atr, 2),
+    }
+
+
 def _detect_pattern(candles: list[dict[str, float]], side: str) -> str:
     if len(candles) < 5:
         return ""
@@ -255,6 +311,8 @@ def _build_yahoo_watchlist_rows(
                     sa_diag["coil_watch_count"] += 1
 
                 watch_tier = "DEEP_COIL" if under_20_count == 4 else "NEAR_COIL"
+                last_close = round(candles[-1]["close"], 2)
+                trade_plan = _compute_trade_plan(candles, watch_status, last_close)
 
                 sa_watch_rows.append(
                     {
@@ -264,7 +322,7 @@ def _build_yahoo_watchlist_rows(
                         "name": name,
                         "tv": f"TADAWUL:{sym}",
                         "tf": "1D",
-                        "price": round(candles[-1]["close"], 2),
+                        "price": last_close,
                         "stoch_9": s9,
                         "stoch_14": s14,
                         "stoch_40": s40,
@@ -278,6 +336,7 @@ def _build_yahoo_watchlist_rows(
                         "candle_pattern": candle_pattern or (
                             "GREEN_HIGHER_CLOSE" if candle_ok else "AWAITING_CONFIRMATION"
                         ),
+                        "trade_plan": trade_plan,
                         "source": "yahoo_closed_sa_watch",
                         "is_closed": True,
                     }
