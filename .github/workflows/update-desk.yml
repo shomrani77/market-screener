@@ -1,16 +1,18 @@
 name: Update Flip Desk Data
 
 on:
-  schedule:
-    # 11:30 UTC = 06:30 EST (قبل البريماركت/الافتتاح، الاثنين-الجمعة)
-    - cron: "30 11 * * 1-5"
   workflow_dispatch:
+  schedule:
+    # جلسة تاسي (تقريباً 06:30 - 12:30 UTC، الأحد إلى الخميس)
+    - cron: "*/30 6-12 * * 0-4"
+    # جلسة السوق الأمريكي (تقريباً 14:30 - 21:30 UTC، الإثنين إلى الجمعة)
+    - cron: "*/30 14-21 * * 1-5"
 
 permissions:
   contents: read
 
 jobs:
-  publish-data:
+  update-desk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout market-screener
@@ -21,41 +23,36 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Generate data.json
-        run: python scripts/export_flip_desk.py
+      - name: Export desk feeds
+        env:
+          GITHUB_WORKSPACE: ${{ github.workspace }}
+          QUAD_AUTO_SCAN: "1"
+        run: |
+          mkdir -p out
+          python scripts/export_flip_desk.py || true
+          python scripts/export_quad_desk.py
 
-      - name: Generate quad-data.json
-        run: python scripts/export_quad_desk.py
-
-      - name: Push data to flip-desk
+      - name: Push feeds to flip-desk
         env:
           FLIP_DESK_TOKEN: ${{ secrets.FLIP_DESK_TOKEN }}
         run: |
-          set -e
-          rm -rf /tmp/flip-desk
-          git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" /tmp/flip-desk
-
-          if [ -f out/data.json ]; then
-            cp out/data.json /tmp/flip-desk/data.json
-          elif [ -f data.json ]; then
-            cp data.json /tmp/flip-desk/data.json
+          if [ -z "$FLIP_DESK_TOKEN" ]; then
+            echo "Missing FLIP_DESK_TOKEN secret"
+            exit 1
           fi
 
-          if [ -f out/sa-data.json ]; then
-            cp out/sa-data.json /tmp/flip-desk/sa-data.json
-          elif [ -f sa-data.json ]; then
-            cp sa-data.json /tmp/flip-desk/sa-data.json
-          fi
+          rm -rf /tmp/flip-desk-repo
+          git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" /tmp/flip-desk-repo
 
-          if [ -f out/quad-data.json ]; then
-            cp out/quad-data.json /tmp/flip-desk/quad-data.json
-          fi
+          cp out/data.json /tmp/flip-desk-repo/data.json 2>/dev/null || true
+          cp out/sa-data.json /tmp/flip-desk-repo/sa-data.json 2>/dev/null || true
+          cp out/quad-data.json /tmp/flip-desk-repo/quad-data.json
 
-          cd /tmp/flip-desk
+          cd /tmp/flip-desk-repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data.json sa-data.json quad-data.json 2>/dev/null || true
 
+          git add data.json sa-data.json quad-data.json 2>/dev/null || git add quad-data.json
           if git diff --staged --quiet; then
             echo "No changes to push"
             exit 0
