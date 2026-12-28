@@ -62,41 +62,24 @@ jobs:
           git push origin main
 
           if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
-            python - <<'PY'
-import json
-import os
-import urllib.parse
-import urllib.request
-from pathlib import Path
+            count_rows() {
+              python -c 'import json,sys; p=sys.argv[1]
+try:
+  d=json.load(open(p,encoding="utf-8"))
+  arr=d.get("rows") or d.get("items") or d.get("stocks") or []
+  print(len(arr) if isinstance(arr,list) else 0)
+except Exception:
+  print(0)' "$1"
+            }
 
-repo = Path("/tmp/flip-desk-repo")
+            US_N=$(count_rows /tmp/flip-desk-repo/data.json)
+            SA_N=$(count_rows /tmp/flip-desk-repo/sa-data.json)
+            QUAD_N=$(count_rows /tmp/flip-desk-repo/quad-data.json)
 
-def count_rows(p):
-    if not p.exists():
-        return 0
-    try:
-        d = json.loads(p.read_text(encoding="utf-8"))
-        return len(d.get("rows") or d.get("items") or d.get("stocks") or [])
-    except Exception:
-        return 0
+            MSG=$(printf "Flip Desk Updated\n- US Desk: %s -> https://shomrani77.github.io/flip-desk/\n- TASI Desk: %s -> https://shomrani77.github.io/flip-desk/sa.html\n- Quad + VVM: %s -> https://shomrani77.github.io/flip-desk/quad.html" "$US_N" "$SA_N" "$QUAD_N")
 
-us_n = count_rows(repo / "data.json")
-sa_n = count_rows(repo / "sa-data.json")
-quad_n = count_rows(repo / "quad-data.json")
-
-msg = (
-    "Flip Desk Updated\n"
-    f"- US Desk: {us_n} -> https://shomrani77.github.io/flip-desk/\n"
-    f"- TASI Desk: {sa_n} -> https://shomrani77.github.io/flip-desk/sa.html\n"
-    f"- Quad + VVM: {quad_n} -> https://shomrani77.github.io/flip-desk/quad.html"
-)
-
-url = f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage"
-payload = urllib.parse.urlencode({
-    "chat_id": os.environ["TELEGRAM_CHAT_ID"],
-    "text": msg,
-    "disable_web_page_preview": "true",
-}).encode("utf-8")
-urllib.request.urlopen(urllib.request.Request(url, data=payload), timeout=15).read()
-PY
+            curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=${MSG}" \
+              -d "disable_web_page_preview=true" >/dev/null || true
           fi
