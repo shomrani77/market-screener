@@ -1,0 +1,24 @@
+{
+  "rows": [
+    {
+      "market": "sa",
+      "sym": "1060",
+      "tv": "TADAWUL:1060",
+      "tf": "1D",
+      "price": 31.5,
+      "quad_ok": true,
+      "vvm_color": "green",
+      "vvm_val": 18.4
+    },
+    {
+      "market": "us",
+      "sym": "NVDA",
+      "tv": "NASDAQ:NVDA",
+      "tf": "5m",
+      "price": 138.0,
+      "quad_ok": true,
+      "vvm_color": "green",
+      "vvm_val": 21.6
+    }
+  ]
+}
