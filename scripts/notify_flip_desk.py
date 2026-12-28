@@ -5,6 +5,20 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+LIST_KEYS = (
+    "rows",
+    "items",
+    "stocks",
+    "signals",
+    "data",
+    "tickers",
+    "watchlist",
+    "candidates",
+    "results",
+    "entries",
+    "symbols",
+)
+
 
 def count_rows(path: Path) -> int:
     if not path.exists():
@@ -14,14 +28,23 @@ def count_rows(path: Path) -> int:
     except Exception:
         return 0
 
-    if isinstance(data, list):
-        return len(data)
-    if isinstance(data, dict):
-        for key in ("rows", "items", "stocks", "signals", "data"):
-            val = data.get(key)
-            if isinstance(val, list):
-                return len(val)
-    return 0
+    def _extract(obj) -> int:
+        if isinstance(obj, list):
+            return len(obj)
+        if isinstance(obj, dict):
+            for key in LIST_KEYS:
+                val = obj.get(key)
+                if isinstance(val, list):
+                    return len(val)
+            for sub_key in ("us", "equity", "equities", "feed", "payload"):
+                sub_val = obj.get(sub_key)
+                if isinstance(sub_val, (dict, list)):
+                    n = _extract(sub_val)
+                    if n > 0:
+                        return n
+        return 0
+
+    return _extract(data)
 
 
 def main() -> int:
