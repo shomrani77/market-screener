@@ -41,7 +41,7 @@ def _load_json_rows(path: Path) -> list[dict[str, Any]]:
 
 def _fetch_yahoo_closed_candles(
     symbol: str, range_str: str = "6mo", interval: str = "1d"
-) -> list[dict[str, float]]:
+) -> tuple[list[dict[str, float]], str | None]:
     url = (
         f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
         f"?range={range_str}&interval={interval}"
@@ -50,12 +50,12 @@ def _fetch_yahoo_closed_candles(
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return []
+    except Exception as exc:
+        return [], f"fetch_error:{type(exc).__name__}"
 
     result = (data.get("chart", {}).get("result") or [None])[0]
     if not result:
-        return []
+        return [], "empty_result"
 
     quote = (result.get("indicators", {}).get("quote") or [{}])[0]
     opens = quote.get("open") or []
@@ -76,8 +76,10 @@ def _fetch_yahoo_closed_candles(
             }
         )
 
-    # استبعاد آخر شمعة لضمان إغلاق مؤكد
-    return candles[:-1] if len(candles) > 1 else []
+    closed = candles[:-1] if len(candles) > 1 else []
+    if not closed:
+        return [], "no_closed_candles"
+    return closed, None
 
 
 def _classify_sa_candle(candles: list[dict[str, float]]) -> str | None:
@@ -91,7 +93,6 @@ def _classify_sa_candle(candles: list[dict[str, float]]) -> str | None:
     if rng <= 0:
         return None
 
-    # شمعة خضراء مغلقة أعلى من إغلاق الشمعة السابقة
     if not (c > o and c > prev_c["close"]):
         return None
 
@@ -99,11 +100,9 @@ def _classify_sa_candle(candles: list[dict[str, float]]) -> str | None:
     upper_wick = h - c
     lower_wick = o - l
 
-    # ماروبوزو (جسم قوي وذيول صغيرة جداً)
     if (body / rng) >= 0.75 and (upper_wick / rng) <= 0.15 and (lower_wick / rng) <= 0.15:
         return "MARUBOZU"
 
-    # همر صاعد (ذيل سفلي طويل وذيل علوي صغير جداً)
     if lower_wick >= (2.0 * body) and (upper_wick / rng) <= 0.15:
         return "HAMMER"
 
@@ -156,11 +155,22 @@ def _detect_pattern(candles: list[dict[str, float]], side: str) -> str:
 
 def _build_yahoo_watchlist_rows(
     workspace: Path, sa_deep_coil: bool, sa_strict_candle: bool
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     items = _load_json_rows(workspace / "data.json")
     yahoo_rows: list[dict[str, Any]] = []
     sa_watch_rows: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
+
+    sa_diag: dict[str, Any] = {
+        "total_sa_symbols": 0,
+        "fetched_ok": 0,
+        "short_history": 0,
+        "fetch_errors": {},
+        "failed_candle": 0,
+        "failed_coil": 0,
+        "closest_candidates": [],
+    }
+    sa_snapshots: list[dict[str, Any]] = []
 
     for item in items:
         sym = str(
@@ -181,10 +191,23 @@ def _build_yahoo_watchlist_rows(
             continue
         seen_keys.add(key)
 
+        if market == "SA":
+            sa_diag["total_sa_symbols"] += 1
+
         yf_sym = f"{sym}.SR" if market == "SA" and not sym.endswith(".SR") else sym
-        candles = _fetch_yahoo_closed_candles(yf_sym)
-        if len(candles) < 60:
+        candles, err = _fetch_yahoo_closed_candles(yf_sym)
+        if err:
+            if market == "SA":
+                sa_diag["fetch_errors"][err] = sa_diag["fetch_errors"].get(err, 0) + 1
             continue
+
+        if len(candles) < 60:
+            if market == "SA":
+                sa_diag["short_history"] += 1
+            continue
+
+        if market == "SA":
+            sa_diag["fetched_ok"] += 1
 
         s9 = _stoch_k(candles, 9)
         s14 = _stoch_k(candles, 14)
@@ -202,12 +225,25 @@ def _build_yahoo_watchlist_rows(
 
             under_20_count = sum(1 for v in (s9, s14, s40, s60) if v < 20.0)
             avg_stoch = round((s9 + s14 + s40 + s60) / 4.0, 2)
-            near_coil = (
-                under_20_count >= 2
-                or s14 <= 30.0
-                or s60 <= 30.0
+            candle_ok = _is_sa_watch_candle(candles)
+            near_coil = under_20_count >= 2 or s14 <= 30.0 or s60 <= 30.0
+
+            sa_snapshots.append(
+                {
+                    "sym": sym,
+                    "name": name,
+                    "avg_stoch": avg_stoch,
+                    "under_20_count": under_20_count,
+                    "candle_ok": candle_ok,
+                    "stoch": [s9, s14, s40, s60],
+                }
             )
-            if near_coil and _is_sa_watch_candle(candles):
+
+            if not candle_ok:
+                sa_diag["failed_candle"] += 1
+            elif not near_coil:
+                sa_diag["failed_coil"] += 1
+            else:
                 if under_20_count == 4:
                     watch_tier = "DEEP_COIL"
                 elif under_20_count >= 3 or (s14 <= 25.0 and s40 <= 25.0 and s60 <= 25.0):
@@ -274,12 +310,16 @@ def _build_yahoo_watchlist_rows(
     sa_watch_rows.sort(
         key=lambda r: (-int(r.get("under_20_count", 0)), float(r.get("avg_stoch", 999.0)))
     )
-    return yahoo_rows, sa_watch_rows
+    sa_snapshots.sort(
+        key=lambda r: (-int(r.get("under_20_count", 0)), float(r.get("avg_stoch", 999.0)))
+    )
+    sa_diag["closest_candidates"] = sa_snapshots[:5]
+    return yahoo_rows, sa_watch_rows, sa_diag
 
 
 def _load_candidate_rows(
     workspace: Path, sa_deep_coil: bool, sa_strict_candle: bool
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], str]:
     merged: list[dict[str, Any]] = []
     sources: list[str] = []
 
@@ -306,7 +346,7 @@ def _load_candidate_rows(
         except Exception:
             pass
 
-    yahoo_rows, sa_watch_rows = _build_yahoo_watchlist_rows(
+    yahoo_rows, sa_watch_rows, sa_diag = _build_yahoo_watchlist_rows(
         workspace, sa_deep_coil=sa_deep_coil, sa_strict_candle=sa_strict_candle
     )
     if yahoo_rows:
@@ -333,7 +373,7 @@ def _load_candidate_rows(
         item["tf"] = tf
         deduped.append(item)
 
-    return deduped, sa_watch_rows, "+".join(sources) if sources else "none"
+    return deduped, sa_watch_rows, sa_diag, "+".join(sources) if sources else "none"
 
 
 def strict_quad_row(
@@ -443,7 +483,7 @@ def main() -> int:
     sa_deep_coil = os.environ.get("SA_DEEP_COIL", "1").strip() != "0"
     sa_strict_candle = os.environ.get("SA_STRICT_CANDLE", "1").strip() != "0"
 
-    raw_rows, sa_watch_rows, src_label = _load_candidate_rows(
+    raw_rows, sa_watch_rows, sa_diag, src_label = _load_candidate_rows(
         workspace, sa_deep_coil=sa_deep_coil, sa_strict_candle=sa_strict_candle
     )
 
@@ -490,6 +530,8 @@ def main() -> int:
         "market": "SA",
         "rule": "ranked_watch: (under_20_count>=2 or s14<=30 or s60<=30) + green_higher_close (upper_wick<=35%)",
         "count": len(sa_watch_rows),
+        "scanned_sa": sa_diag["total_sa_symbols"],
+        "diagnostics": sa_diag,
         "top_candidates": sa_watch_rows[:5],
         "rows": sa_watch_rows,
     }
@@ -499,8 +541,9 @@ def main() -> int:
 
     print(
         f"Wrote {len(filtered)} Quad rows and {len(sa_watch_rows)} SA watch rows "
-        f"(rejected={rejected}, source={src_label}, sa_deep_coil={sa_deep_coil}, "
-        f"sa_strict_candle={sa_strict_candle}, us_vvm_required={us_vvm_required}) to {out_path}"
+        f"(scanned_sa={sa_diag['total_sa_symbols']}, fetched_ok={sa_diag['fetched_ok']}, "
+        f"failed_candle={sa_diag['failed_candle']}, failed_coil={sa_diag['failed_coil']}, "
+        f"rejected={rejected}, source={src_label}) to {out_path}"
     )
     return 0
 
