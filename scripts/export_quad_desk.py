@@ -90,6 +90,14 @@ def normalize_row(row: dict, default_market: str | None = None) -> dict | None:
     quad_ok, side = eval_quad_rule(row, market)
     pattern = str(row.get("pattern") or "—").strip().upper()
 
+    stoch_vals = {}
+    for k in ("stoch_9", "stoch_14", "stoch_40", "stoch_60"):
+        v = row.get(k)
+        try:
+            stoch_vals[k] = round(float(v), 1) if v is not None else None
+        except (TypeError, ValueError):
+            stoch_vals[k] = None
+
     vvm_color = str(row.get("vvm_color", "neutral")).strip().lower()
     if vvm_color not in ("green", "red", "neutral"):
         vvm_color = "neutral"
@@ -108,6 +116,10 @@ def normalize_row(row: dict, default_market: str | None = None) -> dict | None:
         "tf": tf,
         "price": price,
         "quad_ok": quad_ok,
+        "stoch_9": stoch_vals["stoch_9"],
+        "stoch_14": stoch_vals["stoch_14"],
+        "stoch_40": stoch_vals["stoch_40"],
+        "stoch_60": stoch_vals["stoch_60"],
         "pattern": pattern,
         "vvm_color": vvm_color,
         "vvm_val": vvm_val,
@@ -185,7 +197,6 @@ def scan_fallback_rows() -> list:
             recent_highs = highs[-12:]
             lh_ok = max(recent_highs[-4:]) < max(recent_highs[:-4])
 
-            # تقريب VVM من الزخم والحجم النسبي للمدى 12-30
             mom_pct = abs((closes[-1] - closes[-6]) / max(closes[-6], 1e-9)) * 100.0
             vvm_val = round(min(30.0, max(12.0, 12.0 + mom_pct * 2.2)), 2)
 
