@@ -13,22 +13,40 @@ def load_json_safe(path: Path, default):
         return default
 
 
-def normalize_row(row: dict) -> dict | None:
-    market = str(row.get("market", "")).strip().lower()
-    sym = str(row.get("sym", row.get("symbol", ""))).strip().upper()
-    if market not in ("sa", "us") or not sym:
+def first_present(d: dict, keys: list):
+    for k in keys:
+        if k in d and d[k] not in (None, "", "NONE", "none", "null"):
+            return d[k]
+    return None
+
+
+def normalize_row(row: dict, default_market: str | None = None) -> dict | None:
+    raw_mkt = str(row.get("market") or row.get("exchange") or default_market or "").strip().lower()
+    if "tadawul" in raw_mkt or raw_mkt in ("sa", "ksa", "tasi"):
+        market = "sa"
+    elif raw_mkt in ("us", "nasdaq", "nyse", "amex"):
+        market = "us"
+    else:
+        market = None
+
+    sym = first_present(row, ["sym", "symbol", "ticker", "code"])
+    sym_str = str(sym or "").strip().upper()
+    if not sym_str or sym_str in ("NONE", "NULL", "NAN"):
         return None
 
-    tv = row.get("tv") or (f"TADAWUL:{sym}" if market == "sa" else sym)
+    if not market:
+        market = "sa" if sym_str.isdigit() else "us"
+
+    tv = first_present(row, ["tv", "tv_symbol"]) or (f"TADAWUL:{sym_str}" if market == "sa" else sym_str)
     tf = str(row.get("tf") or ("1D" if market == "sa" else "5m"))
-    price = row.get("price")
+    price = first_present(row, ["price", "last", "close", "c"])
 
     quad_ok = bool(row.get("quad_ok", False))
     vvm_color = str(row.get("vvm_color", "neutral")).strip().lower()
     if vvm_color not in ("green", "red", "neutral"):
         vvm_color = "neutral"
 
-    vvm_val_raw = row.get("vvm_val")
+    vvm_val_raw = first_present(row, ["vvm_val", "vvm"])
     try:
         vvm_val = round(float(vvm_val_raw), 2) if vvm_val_raw is not None else None
     except (TypeError, ValueError):
@@ -36,7 +54,7 @@ def normalize_row(row: dict) -> dict | None:
 
     return {
         "market": market,
-        "sym": sym,
+        "sym": sym_str,
         "tv": tv,
         "tf": tf,
         "price": price,
@@ -50,7 +68,7 @@ def extract_rows(payload) -> list:
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
-        for key in ("rows", "items", "stocks", "data"):
+        for key in ("rows", "items", "stocks", "data", "movers", "top_movers"):
             val = payload.get(key)
             if isinstance(val, list):
                 return val
@@ -60,67 +78,91 @@ def extract_rows(payload) -> list:
 def main():
     root = Path(os.getenv("GITHUB_WORKSPACE", ".")).resolve()
 
-    # 1) قراءة إشارات TradingView/Webhook إن وُجدت
-    signals_data = load_json_safe(root / "out" / "quad_signals.json", {})
-    if not signals_data:
-        signals_data = load_json_safe(root / "quad_signals.json", {})
-    raw_rows = extract_rows(signals_data)
+    # 1) الأولوية لإشارات TradingView / Webhook الفعلية
+    signals_data = (
+        load_json_safe(root / "out" / "quad_signals.json", {})
+        or load_json_safe(root / "quad_signals.json", {})
+    )
+    raw_signals = extract_rows(signals_data)
 
     rows = []
-    if raw_rows:
-        for r in raw_rows:
+    seen = set()
+
+    if raw_signals:
+        for r in raw_signals:
             if isinstance(r, dict):
                 norm = normalize_row(r)
                 if norm:
-                    rows.append(norm)
+                    key = (norm["market"], norm["sym"])
+                    if key not in seen:
+                        seen.add(key)
+                        rows.append(norm)
     else:
-        # 2) تغذية احتياطية من sa-data.json و data.json
-        sa_data = load_json_safe(root / "out" / "sa-data.json", {}) or load_json_safe(root / "sa-data.json", {})
-        us_data = load_json_safe(root / "out" / "data.json", {}) or load_json_safe(root / "data.json", {})
+        # 2) تغذية احتياطية من sa-data.json و data.json بدون صفوف NONE
+        sa_data = (
+            load_json_safe(root / "out" / "sa-data.json", {})
+            or load_json_safe(root / "sa-data.json", {})
+        )
+        us_data = (
+            load_json_safe(root / "out" / "data.json", {})
+            or load_json_safe(root / "data.json", {})
+        )
 
-        # إذا كان data.json يحتوي على قسم "sa"
         sa_rows = extract_rows(sa_data)
         if not sa_rows and isinstance(us_data, dict) and isinstance(us_data.get("sa"), list):
             sa_rows = us_data["sa"]
 
-        for item in sa_rows[:5]:
+        for item in sa_rows:
             if not isinstance(item, dict):
                 continue
-            sym = item.get("sym") or item.get("symbol") or item.get("code")
-            norm = normalize_row({
-                "market": "sa",
-                "sym": sym,
-                "tv": f"TADAWUL:{sym}" if sym else None,
-                "tf": "1D",
-                "price": item.get("price"),
-                "quad_ok": False,
-                "vvm_color": "neutral",
-                "vvm_val": None,
-            })
+            norm = normalize_row(
+                {
+                    "market": "sa",
+                    "sym": first_present(item, ["sym", "symbol", "code", "ticker"]),
+                    "tf": "1D",
+                    "price": first_present(item, ["price", "last", "close"]),
+                    "quad_ok": False,
+                    "vvm_color": "neutral",
+                    "vvm_val": None,
+                },
+                default_market="sa",
+            )
             if norm:
-                rows.append(norm)
+                key = (norm["market"], norm["sym"])
+                if key not in seen:
+                    seen.add(key)
+                    rows.append(norm)
+                if len([x for x in rows if x["market"] == "sa"]) >= 5:
+                    break
 
         us_rows = extract_rows(us_data)
-        for item in us_rows[:5]:
+        for item in us_rows:
             if not isinstance(item, dict):
                 continue
-            sym = item.get("sym") or item.get("symbol")
-            norm = normalize_row({
-                "market": "us",
-                "sym": sym,
-                "tv": item.get("tv") or sym,
-                "tf": "5m",
-                "price": item.get("price"),
-                "quad_ok": False,
-                "vvm_color": "neutral",
-                "vvm_val": None,
-            })
+            norm = normalize_row(
+                {
+                    "market": "us",
+                    "sym": first_present(item, ["sym", "symbol", "ticker", "code"]),
+                    "tv": first_present(item, ["tv", "tv_symbol"]),
+                    "tf": "5m",
+                    "price": first_present(item, ["price", "last", "close"]),
+                    "quad_ok": False,
+                    "vvm_color": "neutral",
+                    "vvm_val": None,
+                },
+                default_market="us",
+            )
             if norm:
-                rows.append(norm)
+                key = (norm["market"], norm["sym"])
+                if key not in seen:
+                    seen.add(key)
+                    rows.append(norm)
+                if len([x for x in rows if x["market"] == "us"]) >= 5:
+                    break
 
     payload = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source": "quad_signals.json" if raw_rows else "fallback_screener",
+        "source": "quad_signals.json" if raw_signals else "fallback_screener",
         "rows": rows,
     }
 
