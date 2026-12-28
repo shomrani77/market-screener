@@ -110,6 +110,22 @@ def _classify_sa_candle(candles: list[dict[str, float]]) -> str | None:
     return None
 
 
+def _is_sa_watch_candle(candles: list[dict[str, float]]) -> bool:
+    if len(candles) < 2:
+        return False
+    prev_c = candles[-2]
+    curr = candles[-1]
+    rng = curr["high"] - curr["low"]
+    if rng <= 0:
+        return False
+    upper_wick = curr["high"] - curr["close"]
+    return (
+        curr["close"] > curr["open"]
+        and curr["close"] > prev_c["close"]
+        and (upper_wick / rng) <= 0.30
+    )
+
+
 def _stoch_k(candles: list[dict[str, float]], period: int) -> float | None:
     if len(candles) < period:
         return None
@@ -140,9 +156,10 @@ def _detect_pattern(candles: list[dict[str, float]], side: str) -> str:
 
 def _build_yahoo_watchlist_rows(
     workspace: Path, sa_deep_coil: bool, sa_strict_candle: bool
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     items = _load_json_rows(workspace / "data.json")
     yahoo_rows: list[dict[str, Any]] = []
+    sa_watch_rows: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
 
     for item in items:
@@ -180,16 +197,47 @@ def _build_yahoo_watchlist_rows(
         if market == "SA":
             side = "buy"
             candle_pattern = _classify_sa_candle(candles)
+            pattern = _detect_pattern(candles, side)
+            name = str(item.get("الاسم") or item.get("name") or sym).strip()
+
+            # تجميع قائمة مراقبة مستقلة للسعودي (قرب الانضغاط + شمعة خضراء أعلى من أمس)
+            under_20_count = sum(1 for v in (s9, s14, s40, s60) if v < 20.0)
+            near_coil = (
+                under_20_count >= 3
+                or (s14 <= 25.0 and s40 <= 25.0 and s60 <= 25.0)
+            )
+            if pattern and near_coil and _is_sa_watch_candle(candles):
+                sa_watch_rows.append(
+                    {
+                        "market": "SA",
+                        "side": "buy",
+                        "sym": sym,
+                        "name": name,
+                        "tv": f"TADAWUL:{sym}",
+                        "tf": "1D",
+                        "price": round(candles[-1]["close"], 2),
+                        "stoch_9": s9,
+                        "stoch_14": s14,
+                        "stoch_40": s40,
+                        "stoch_60": s60,
+                        "under_20_count": under_20_count,
+                        "pattern": pattern,
+                        "candle_pattern": candle_pattern or "GREEN_HIGHER_CLOSE",
+                        "source": "yahoo_closed_sa_watch",
+                        "is_closed": True,
+                    }
+                )
+
             if sa_strict_candle and candle_pattern is None:
                 continue
         else:
             side = "buy" if s14 <= 20 else "sell"
+            pattern = _detect_pattern(candles, side)
+            name = str(item.get("الاسم") or item.get("name") or sym).strip()
 
-        pattern = _detect_pattern(candles, side)
         if not pattern:
             continue
 
-        name = str(item.get("الاسم") or item.get("name") or sym).strip()
         row: dict[str, Any] = {
             "market": market,
             "side": side,
@@ -213,12 +261,12 @@ def _build_yahoo_watchlist_rows(
             row["sa_deep_coil"] = sa_deep_coil
         yahoo_rows.append(row)
 
-    return yahoo_rows
+    return yahoo_rows, sa_watch_rows
 
 
 def _load_candidate_rows(
     workspace: Path, sa_deep_coil: bool, sa_strict_candle: bool
-) -> tuple[list[dict[str, Any]], str]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
     merged: list[dict[str, Any]] = []
     sources: list[str] = []
 
@@ -245,7 +293,7 @@ def _load_candidate_rows(
         except Exception:
             pass
 
-    yahoo_rows = _build_yahoo_watchlist_rows(
+    yahoo_rows, sa_watch_rows = _build_yahoo_watchlist_rows(
         workspace, sa_deep_coil=sa_deep_coil, sa_strict_candle=sa_strict_candle
     )
     if yahoo_rows:
@@ -272,7 +320,7 @@ def _load_candidate_rows(
         item["tf"] = tf
         deduped.append(item)
 
-    return deduped, "+".join(sources) if sources else "none"
+    return deduped, sa_watch_rows, "+".join(sources) if sources else "none"
 
 
 def strict_quad_row(
@@ -382,7 +430,7 @@ def main() -> int:
     sa_deep_coil = os.environ.get("SA_DEEP_COIL", "1").strip() != "0"
     sa_strict_candle = os.environ.get("SA_STRICT_CANDLE", "1").strip() != "0"
 
-    raw_rows, src_label = _load_candidate_rows(
+    raw_rows, sa_watch_rows, src_label = _load_candidate_rows(
         workspace, sa_deep_coil=sa_deep_coil, sa_strict_candle=sa_strict_candle
     )
 
@@ -400,10 +448,13 @@ def main() -> int:
         else:
             rejected += 1
 
-    out_path = workspace / "out" / "quad-data.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_dir = workspace / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    out_path = out_dir / "quad-data.json"
     payload = {
-        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "updated_at": updated_at,
         "source": src_label,
         "quad_rule": (
             "sa: all4<20 + green hammer/marubozu | "
@@ -419,10 +470,23 @@ def main() -> int:
     out_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+
+    watch_path = out_dir / "quad-sa-watch.json"
+    watch_payload = {
+        "updated_at": updated_at,
+        "market": "SA",
+        "rule": "near_coil (3of4<20 or s14,40,60<=25) + green_higher_close (upper_wick<=30%)",
+        "count": len(sa_watch_rows),
+        "rows": sa_watch_rows,
+    }
+    watch_path.write_text(
+        json.dumps(watch_payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
     print(
-        f"Wrote {len(filtered)} Quad rows (rejected={rejected}, source={src_label}, "
-        f"sa_deep_coil={sa_deep_coil}, sa_strict_candle={sa_strict_candle}, "
-        f"us_vvm_required={us_vvm_required}) to {out_path}"
+        f"Wrote {len(filtered)} Quad rows and {len(sa_watch_rows)} SA watch rows "
+        f"(rejected={rejected}, source={src_label}, sa_deep_coil={sa_deep_coil}, "
+        f"sa_strict_candle={sa_strict_candle}, us_vvm_required={us_vvm_required}) to {out_path}"
     )
     return 0
 
