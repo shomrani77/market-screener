@@ -1,621 +1,247 @@
+import html
 import json
 import os
+import sys
+import urllib.error
+import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 
-def _extract_market_rows(data: Any) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
+def _load_json(path: Path) -> Any:
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _extract_rows(data: Any) -> list[dict[str, Any]]:
     if isinstance(data, list):
         return [r for r in data if isinstance(r, dict)]
     if not isinstance(data, dict):
-        return rows
+        return []
 
+    rows: list[dict[str, Any]] = []
     for key in ("rows", "candidates", "signals", "items", "data"):
         val = data.get(key)
         if isinstance(val, list):
             rows.extend(r for r in val if isinstance(r, dict))
-
-    for mkt in ("sa", "us"):
-        block = data.get(mkt)
-        if isinstance(block, dict) and isinstance(block.get("rows"), list):
-            for r in block["rows"]:
-                if isinstance(r, dict):
-                    item = dict(r)
-                    item.setdefault("market", mkt.upper())
-                    rows.append(item)
     return rows
 
 
-def _load_json_rows(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return []
-    return _extract_market_rows(data)
+def _count_market_rows(data: Any, market: str) -> int:
+    target = market.strip().upper()
+    if isinstance(data, dict):
+        block = data.get(target.lower()) or data.get(target)
+        if isinstance(block, dict):
+            block_rows = _extract_rows(block)
+            if block_rows:
+                return len(block_rows)
+        specific_key = f"{target.lower()}_rows"
+        if isinstance(data.get(specific_key), list):
+            return len(data[specific_key])
+
+    rows = _extract_rows(data)
+    if not rows:
+        return 0
+
+    matched = [
+        r
+        for r in rows
+        if str(r.get("market") or r.get("exchange") or "").strip().upper()
+        in ({target, "TADAWUL"} if target == "SA" else {target})
+    ]
+    return len(matched)
 
 
-def _fetch_yahoo_closed_candles(
-    symbol: str, range_str: str = "6mo", interval: str = "1d"
-) -> tuple[list[dict[str, float]], str | None]:
-    url = (
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-        f"?range={range_str}&interval={interval}"
-    )
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except Exception as exc:
-        return [], f"fetch_error:{type(exc).__name__}"
-
-    result = (data.get("chart", {}).get("result") or [None])[0]
-    if not result:
-        return [], "empty_result"
-
-    quote = (result.get("indicators", {}).get("quote") or [{}])[0]
-    opens = quote.get("open") or []
-    highs = quote.get("high") or []
-    lows = quote.get("low") or []
-    closes = quote.get("close") or []
-
-    candles: list[dict[str, float]] = []
-    for o, h, l, c in zip(opens, highs, lows, closes):
-        if None in (o, h, l, c):
-            continue
-        candles.append(
-            {
-                "open": float(o),
-                "high": float(h),
-                "low": float(l),
-                "close": float(c),
-            }
-        )
-
-    closed = candles[:-1] if len(candles) > 1 else []
-    if not closed:
-        return [], "no_closed_candles"
-    return closed, None
+def _search_roots(workspace: Path, extra_dir: Path | None) -> list[Path]:
+    roots: list[Path] = []
+    for p in (
+        extra_dir,
+        workspace,
+        workspace / "market-screener",
+        Path("/tmp/flip-desk-repo"),
+    ):
+        if p is not None and p not in roots:
+            roots.append(p)
+    return roots
 
 
-def _classify_sa_candle(candles: list[dict[str, float]]) -> str | None:
-    if len(candles) < 2:
-        return None
-    prev_c = candles[-2]
-    curr = candles[-1]
-
-    o, h, l, c = curr["open"], curr["high"], curr["low"], curr["close"]
-    rng = h - l
-    if rng <= 0:
-        return None
-
-    if not (c > o and c > prev_c["close"]):
-        return None
-
-    body = c - o
-    upper_wick = h - c
-    lower_wick = o - l
-
-    if (body / rng) >= 0.75 and (upper_wick / rng) <= 0.15 and (lower_wick / rng) <= 0.15:
-        return "MARUBOZU"
-
-    if lower_wick >= (2.0 * body) and (upper_wick / rng) <= 0.15:
-        return "HAMMER"
-
+def _find_json(roots: list[Path], *rel_paths: str) -> Any:
+    for root in roots:
+        for rel in rel_paths:
+            loaded = _load_json(root / rel)
+            if loaded is not None:
+                return loaded
     return None
 
 
-def _is_sa_watch_candle(candles: list[dict[str, float]]) -> bool:
-    if len(candles) < 2:
-        return False
-    prev_c = candles[-2]
-    curr = candles[-1]
-    rng = curr["high"] - curr["low"]
-    if rng <= 0:
-        return False
-    upper_wick = curr["high"] - curr["close"]
-    return (
-        curr["close"] > curr["open"]
-        and curr["close"] > prev_c["close"]
-        and (upper_wick / rng) <= 0.35
-    )
+def _resolve_desk_counts(roots: list[Path]) -> tuple[int, int, int]:
+    desk_data = _find_json(roots, "data.json", "out/data.json")
+    us_count = _count_market_rows(desk_data, "US")
+    sa_count = _count_market_rows(desk_data, "SA")
 
+    quad_data = _find_json(roots, "out/quad-data.json", "quad-data.json")
+    quad_count = len(_extract_rows(quad_data))
 
-def _stoch_k(candles: list[dict[str, float]], period: int) -> float | None:
-    if len(candles) < period:
-        return None
-    win = candles[-period:]
-    hi = max(x["high"] for x in win)
-    lo = min(x["low"] for x in win)
-    if hi == lo:
-        return 50.0
-    return round(((win[-1]["close"] - lo) / (hi - lo)) * 100.0, 2)
-
-
-def _detect_pattern(candles: list[dict[str, float]], side: str) -> str:
-    if len(candles) < 5:
-        return ""
-    c_prev2, c_prev1, c_now = (
-        candles[-3]["close"],
-        candles[-2]["close"],
-        candles[-1]["close"],
-    )
-    if side == "buy":
-        if c_now > c_prev1 and c_prev1 >= c_prev2:
-            return "HL"
-        return "DIV" if c_now > c_prev2 else ""
-    if c_now < c_prev1 and c_prev1 <= c_prev2:
-        return "LH"
-    return "DIV" if c_now < c_prev2 else ""
-
-
-def _atr(candles: list[dict[str, float]], period: int = 14) -> float | None:
-    if len(candles) < period + 1:
-        return None
-    trs: list[float] = []
-    for i in range(-period, 0):
-        curr = candles[i]
-        prev_close = candles[i - 1]["close"]
-        tr = max(
-            curr["high"] - curr["low"],
-            abs(curr["high"] - prev_close),
-            abs(curr["low"] - prev_close),
-        )
-        trs.append(tr)
-    return sum(trs) / len(trs)
-
-
-def _compute_trade_plan(
-    candles: list[dict[str, float]], candle_ok: bool
-) -> dict[str, Any]:
-    last = candles[-1]
-    close = float(last["close"])
-    high = float(last["high"])
-    low = float(last["low"])
-    atr = _atr(candles, 14)
-    if atr is None or atr <= 0:
-        atr = max(high - low, close * 0.015)
-
-    if candle_ok:
-        entry = close
-        stop = min(low, entry - 1.2 * atr)
-        risk = max(entry - stop, close * 0.005)
-        tp1 = entry + 1.5 * risk
-        tp2 = entry + 3.0 * risk
-        plan_type = "ACTIVE_PLAN"
-    else:
-        entry = high
-        stop = min(low, entry - 1.5 * atr)
-        risk = max(entry - stop, close * 0.005)
-        tp1 = entry + 1.5 * risk
-        tp2 = entry + 3.0 * risk
-        plan_type = "CONDITIONAL_TRIGGER"
-
-    rr = round((tp1 - entry) / risk, 2) if risk > 0 else 0.0
-    return {
-        "plan_type": plan_type,
-        "entry": round(entry, 2),
-        "stop": round(stop, 2),
-        "tp1": round(tp1, 2),
-        "tp2": round(tp2, 2),
-        "atr_14": round(atr, 2),
-        "rr_tp1": rr,
-    }
-
-
-def _build_yahoo_watchlist_rows(
-    workspace: Path, sa_deep_coil: bool, sa_strict_candle: bool
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    items = _load_json_rows(workspace / "data.json")
-    yahoo_rows: list[dict[str, Any]] = []
-    sa_watch_rows: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, str]] = set()
-
-    sa_diag: dict[str, Any] = {
-        "total_sa_symbols": 0,
-        "fetched_ok": 0,
-        "short_history": 0,
-        "fetch_errors": {},
-        "failed_candle": 0,
-        "failed_coil": 0,
-        "ready_reversal_count": 0,
-        "coil_watch_count": 0,
-        "closest_candidates": [],
-    }
-    sa_snapshots: list[dict[str, Any]] = []
-
-    for item in items:
-        sym = str(
-            item.get("sym") or item.get("symbol") or item.get("الرمز") or ""
-        ).strip().upper()
-        if not sym:
-            continue
-
-        market = str(
-            item.get("market")
-            or ("SA" if sym.endswith(".SR") or sym.isdigit() else "US")
-        ).strip().upper()
-        if market not in {"SA", "US"}:
-            continue
-
-        key = (market, sym)
-        if key in seen_keys:
-            continue
-        seen_keys.add(key)
-
-        if market == "SA":
-            sa_diag["total_sa_symbols"] += 1
-
-        yf_sym = f"{sym}.SR" if market == "SA" and not sym.endswith(".SR") else sym
-        candles, err = _fetch_yahoo_closed_candles(yf_sym)
-        if err:
-            if market == "SA":
-                sa_diag["fetch_errors"][err] = sa_diag["fetch_errors"].get(err, 0) + 1
-            continue
-
-        if len(candles) < 60:
-            if market == "SA":
-                sa_diag["short_history"] += 1
-            continue
-
-        if market == "SA":
-            sa_diag["fetched_ok"] += 1
-
-        s9 = _stoch_k(candles, 9)
-        s14 = _stoch_k(candles, 14)
-        s40 = _stoch_k(candles, 40)
-        s60 = _stoch_k(candles, 60)
-        if None in (s9, s14, s40, s60):
-            continue
-
-        candle_pattern: str | None = None
-        if market == "SA":
-            side = "buy"
-            candle_pattern = _classify_sa_candle(candles)
-            pattern = _detect_pattern(candles, side)
-            name = str(item.get("الاسم") or item.get("name") or sym).strip()
-
-            under_20_count = sum(1 for v in (s9, s14, s40, s60) if v < 20.0)
-            avg_stoch = round((s9 + s14 + s40 + s60) / 4.0, 2)
-            candle_ok = _is_sa_watch_candle(candles)
-            coil_ok = under_20_count >= 3
-
-            sa_snapshots.append(
-                {
-                    "sym": sym,
-                    "name": name,
-                    "avg_stoch": avg_stoch,
-                    "under_20_count": under_20_count,
-                    "candle_ok": candle_ok,
-                    "stoch": [s9, s14, s40, s60],
-                }
-            )
-
-            if not candle_ok:
-                sa_diag["failed_candle"] += 1
-            if not coil_ok:
-                sa_diag["failed_coil"] += 1
-
-            if coil_ok:
-                if candle_ok:
-                    watch_status = "READY_REVERSAL"
-                    sa_diag["ready_reversal_count"] += 1
-                else:
-                    watch_status = "COIL_WATCH"
-                    sa_diag["coil_watch_count"] += 1
-
-                watch_tier = "DEEP_COIL" if under_20_count == 4 else "NEAR_COIL"
-
-                sa_watch_rows.append(
-                    {
-                        "market": "SA",
-                        "side": "buy",
-                        "sym": sym,
-                        "name": name,
-                        "tv": f"TADAWUL:{sym}",
-                        "tf": "1D",
-                        "price": round(candles[-1]["close"], 2),
-                        "stoch_9": s9,
-                        "stoch_14": s14,
-                        "stoch_40": s40,
-                        "stoch_60": s60,
-                        "avg_stoch": avg_stoch,
-                        "under_20_count": under_20_count,
-                        "candle_ok": candle_ok,
-                        "watch_status": watch_status,
-                        "watch_tier": watch_tier,
-                        "pattern": pattern or "NONE",
-                        "candle_pattern": candle_pattern or (
-                            "GREEN_HIGHER_CLOSE" if candle_ok else "AWAITING_CONFIRMATION"
-                        ),
-                        "trade_plan": _compute_trade_plan(candles, candle_ok),
-                        "source": "yahoo_closed_sa_watch",
-                        "is_closed": True,
-                    }
-                )
-
-            if sa_strict_candle and candle_pattern is None:
-                continue
-        else:
-            side = "buy" if s14 <= 20 else "sell"
-            pattern = _detect_pattern(candles, side)
-            name = str(item.get("الاسم") or item.get("name") or sym).strip()
-
-        if not pattern:
-            continue
-
-        row: dict[str, Any] = {
-            "market": market,
-            "side": side,
-            "sym": sym,
-            "name": name,
-            "tv": f"TADAWUL:{sym}" if market == "SA" else sym,
-            "tf": "1D",
-            "price": round(candles[-1]["close"], 2),
-            "stoch_9": s9,
-            "stoch_14": s14,
-            "stoch_40": s40,
-            "stoch_60": s60,
-            "pattern": pattern,
-            "source": "yahoo_closed_quad_core",
-            "is_closed": True,
-            "vvm_color": "na",
-            "vvm_val": None,
-        }
-        if market == "SA":
-            row["candle_pattern"] = candle_pattern or "NONE"
-            row["sa_deep_coil"] = sa_deep_coil
-        yahoo_rows.append(row)
-
-    sa_watch_rows.sort(
-        key=lambda r: (
-            0 if r.get("candle_ok") else 1,
-            -int(r.get("under_20_count", 0)),
-            float(r.get("avg_stoch", 999.0)),
-        )
-    )
-    sa_snapshots.sort(
-        key=lambda r: (
-            0 if r.get("candle_ok") else 1,
-            -int(r.get("under_20_count", 0)),
-            float(r.get("avg_stoch", 999.0)),
-        )
-    )
-    sa_diag["closest_candidates"] = sa_snapshots[:5]
-    return yahoo_rows, sa_watch_rows, sa_diag
-
-
-def _load_candidate_rows(
-    workspace: Path, sa_deep_coil: bool, sa_strict_candle: bool
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], str]:
-    merged: list[dict[str, Any]] = []
-    sources: list[str] = []
-
-    for rel in (
-        "out/quad-candidates.json",
-        "quad-candidates.json",
-        "out/quad_signals.json",
-    ):
-        rows = _load_json_rows(workspace / rel)
-        if rows:
-            merged.extend(rows)
-            sources.append(f"file:{rel}")
-
-    feed_url = os.environ.get("QUAD_FEED_URL", "").strip()
-    if feed_url:
+    def _env_override(name: str, default: int) -> int:
+        raw = os.environ.get(name, "").strip()
+        if raw == "":
+            return default
         try:
-            req = urllib.request.Request(feed_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            rows = _extract_market_rows(data)
-            if rows:
-                merged.extend(rows)
-                sources.append("url:QUAD_FEED_URL")
+            return int(float(raw))
         except Exception:
-            pass
+            return default
 
-    yahoo_rows, sa_watch_rows, sa_diag = _build_yahoo_watchlist_rows(
-        workspace, sa_deep_coil=sa_deep_coil, sa_strict_candle=sa_strict_candle
+    return (
+        _env_override("US_COUNT", us_count),
+        _env_override("SA_COUNT", sa_count),
+        _env_override("QUAD_COUNT", quad_count),
     )
-    if yahoo_rows:
-        merged.extend(yahoo_rows)
-        sources.append("yahoo_closed_watchlist")
-
-    deduped: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
-    for row in merged:
-        market = str(row.get("market", "")).strip().upper()
-        sym = str(
-            row.get("sym") or row.get("symbol") or row.get("الرمز") or ""
-        ).strip().upper()
-        tf = str(row.get("tf", "1D")).strip().upper()
-        if not market or not sym:
-            continue
-        key = (market, sym, tf)
-        if key in seen:
-            continue
-        seen.add(key)
-        item = dict(row)
-        item["market"] = market
-        item["sym"] = sym
-        item["tf"] = tf
-        deduped.append(item)
-
-    return deduped, sa_watch_rows, sa_diag, "+".join(sources) if sources else "none"
 
 
-def strict_quad_row(
-    row: dict[str, Any],
-    us_vvm_required: bool = True,
-    sa_deep_coil: bool = True,
-    sa_strict_candle: bool = True,
-) -> dict[str, Any] | None:
-    if not isinstance(row, dict) or row.get("is_closed") is not True:
-        return None
+def _horse_badge(row: dict[str, Any], idx: int) -> str:
+    rank_icons = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"]
+    rank = rank_icons[idx] if idx < len(rank_icons) else "•"
 
-    market = str(row.get("market", "")).strip().upper()
-    side = str(row.get("side", "")).strip().lower()
-    if market not in {"SA", "US"}:
-        return None
-    if market == "SA" and side != "buy":
-        return None
-    if market == "US" and side not in {"buy", "sell"}:
-        return None
+    status = str(row.get("watch_status", "")).upper()
+    tier = str(row.get("watch_tier", "")).upper()
+    avg = float(row.get("avg_stoch", 999.0))
+    under20 = int(row.get("under_20_count", 0))
+    sym = html.escape(str(row.get("sym", "")).strip())
+    name = html.escape(str(row.get("name", sym)).strip())
+    price = html.escape(str(row.get("price", "-")))
 
-    pattern = str(row.get("pattern", "")).strip().upper()
-    if side == "buy" and pattern not in {"HL", "DIV"}:
-        return None
-    if side == "sell" and pattern not in {"LH", "DIV"}:
-        return None
-
-    try:
-        s9 = float(row["stoch_9"])
-        s14 = float(row["stoch_14"])
-        s40 = float(row["stoch_40"])
-        s60 = float(row["stoch_60"])
-    except Exception:
-        return None
-
-    if market == "SA":
-        if sa_deep_coil:
-            if not (s9 < 20.0 and s14 < 20.0 and s40 < 20.0 and s60 < 20.0):
-                return None
-        else:
-            if not (s9 > 20.0 and s14 < 20.0 and s40 < 20.0 and s60 < 20.0):
-                return None
-
-        candle_pat = str(row.get("candle_pattern", "")).strip().upper()
-        if sa_strict_candle and candle_pat not in {"MARUBOZU", "HAMMER"}:
-            return None
+    if status == "READY_REVERSAL":
+        icon = "🚀🚀"
+    elif tier == "DEEP_COIL" and avg <= 5.0:
+        icon = "🚀"
+    elif tier == "DEEP_COIL":
+        icon = "⚡"
     else:
-        if side == "buy":
-            if not (s9 > 20.0 and s14 < 20.0 and s40 < 20.0 and s60 < 20.0):
-                return None
-        else:
-            if not (s9 < 80.0 and s14 > 80.0 and s40 > 80.0 and s60 > 80.0):
-                return None
+        icon = "👀"
 
-    out = dict(row)
-    out["market"] = market
-    out["side"] = side
-    out["sym"] = str(row.get("sym", "")).strip().upper()
-    out["pattern"] = pattern
-    out["stoch_9"] = s9
-    out["stoch_14"] = s14
-    out["stoch_40"] = s40
-    out["stoch_60"] = s60
-
-    if market == "SA":
-        out["quad_rule"] = (
-            "sa_all4_lt_20_hammer_or_marubozu"
-            if (sa_deep_coil and sa_strict_candle)
-            else ("sa_all4_lt_20" if sa_deep_coil else "s9_gt_20_others_lt_20")
+    plan = row.get("trade_plan") if isinstance(row.get("trade_plan"), dict) else {}
+    plan_line = ""
+    if plan:
+        label = "تفعيل" if plan.get("plan_type") == "CONDITIONAL_TRIGGER" else "دخول"
+        entry = html.escape(str(plan.get("entry", "-")))
+        stop = html.escape(str(plan.get("stop", "-")))
+        tp1 = html.escape(str(plan.get("tp1", "-")))
+        tp2 = html.escape(str(plan.get("tp2", "-")))
+        plan_line = (
+            f"\n   ↳ {label}: <code>{entry}</code> | "
+            f"🛑 وقف: <code>{stop}</code> | "
+            f"💰 أهداف: <code>{tp1}</code> / <code>{tp2}</code>"
         )
-        out["vvm_required"] = False
-        out["vvm_check"] = "skipped_sa_manual_review"
-        return out
 
-    out["quad_rule"] = (
-        "s9_gt_20_others_lt_20" if side == "buy" else "s9_lt_80_others_gt_80"
+    return (
+        f"{rank} {icon} <b>{sym}</b> — {name} | "
+        f"<code>{html.escape(tier)} {under20}/4</code> | "
+        f"avg: <code>{avg}</code> | {price}{plan_line}"
     )
 
-    if not us_vvm_required:
-        out["vvm_required"] = False
-        out["vvm_check"] = "skipped_us_manual_review"
-        out.setdefault("vvm_color", "na")
-        out.setdefault("vvm_val", None)
-        return out
 
+def _build_message(workspace: Path, extra_dir: Path | None) -> str:
+    roots = _search_roots(workspace, extra_dir)
+    us_count, sa_count, quad_count = _resolve_desk_counts(roots)
+
+    sa_watch = _find_json(roots, "out/quad-sa-watch.json", "quad-sa-watch.json")
+    if not isinstance(sa_watch, dict):
+        sa_watch = {}
+
+    watch_rows = sa_watch.get("top_candidates") or sa_watch.get("rows") or []
+    if not isinstance(watch_rows, list):
+        watch_rows = []
+
+    watch_count = len(watch_rows)
+    ready_count = sum(
+        1 for r in watch_rows if isinstance(r, dict) and r.get("watch_status") == "READY_REVERSAL"
+    )
+
+    sa_watch_tag = f" (🐎 {watch_count} مراقبة)" if watch_count > 0 else ""
+
+    lines = [
+        "⚡ <b>Flip Desk Updated</b> — الرادار جاهز!",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"🇺🇸 US Desk: <b>{us_count}</b>",
+        f"🇸🇦 TASI Desk: <b>{sa_count}</b>{sa_watch_tag}",
+        f"🎯 Quad + VVM الصارم: <b>{quad_count}</b>",
+        "",
+    ]
+
+    if watch_rows:
+        if ready_count > 0:
+            lines.append("🚀🚀 <b>خيول سعودية جاهزة (انضغاط + تأكيد شمعة):</b>")
+        else:
+            lines.append("🐎🔥 <b>أقوى خيول المراقبة SA (بانتظار شمعة تأكيد):</b>")
+
+        for idx, row in enumerate(watch_rows[:5]):
+            if isinstance(row, dict):
+                lines.append(_horse_badge(row, idx))
+    else:
+        lines.append("💤 لا توجد خيول سعودية في منطقة الانضغاط حالياً.")
+
+    lines.extend(
+        [
+            "━━━━━━━━━━━━━━━━━━━━",
+            "🔗 <b>الروابط السريعة:</b>",
+            '• US Desk: <a href="https://shomrani77.github.io/flip-desk/">flip-desk</a>',
+            '• TASI Desk: <a href="https://shomrani77.github.io/flip-desk/sa.html">sa.html</a>',
+            '• Quad Radar: <a href="https://shomrani77.github.io/flip-desk/quad.html">quad.html</a>',
+            '• SA Watch JSON: <a href="https://shomrani77.github.io/flip-desk/quad-sa-watch.json">quad-sa-watch.json</a>',
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _send_telegram(token: str, chat_id: str, text: str) -> None:
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = urllib.parse.urlencode(
+        {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": "true",
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, method="POST")
     try:
-        vvm_val = float(row.get("vvm_val"))
-    except Exception:
-        return None
-    if not (12.0 <= vvm_val <= 30.0):
-        return None
-
-    vvm_color = str(row.get("vvm_color", "")).strip().lower()
-    expected_color = "green" if side == "buy" else "red"
-    if vvm_color != expected_color:
-        return None
-
-    out["vvm_required"] = True
-    out["vvm_val"] = vvm_val
-    out["vvm_color"] = vvm_color
-    out["vvm_check"] = "strict_12_30"
-    return out
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            print(f"Telegram API response: {body}")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Telegram HTTP {exc.code}: {err_body}") from exc
 
 
 def main() -> int:
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", ".")).resolve()
-    us_vvm_required = os.environ.get("US_VVM_REQUIRED", "1").strip() != "0"
-    sa_deep_coil = os.environ.get("SA_DEEP_COIL", "1").strip() != "0"
-    sa_strict_candle = os.environ.get("SA_STRICT_CANDLE", "1").strip() != "0"
+    extra_dir = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and sys.argv[1].strip() else None
 
-    raw_rows, sa_watch_rows, sa_diag, src_label = _load_candidate_rows(
-        workspace, sa_deep_coil=sa_deep_coil, sa_strict_candle=sa_strict_candle
-    )
+    token = (
+        os.environ.get("TELEGRAM_BOT_TOKEN")
+        or os.environ.get("TG_TOKEN")
+        or ""
+    ).strip()
+    chat_id = (
+        os.environ.get("TELEGRAM_CHAT_ID")
+        or os.environ.get("TG_CHAT_ID")
+        or ""
+    ).strip()
 
-    filtered: list[dict[str, Any]] = []
-    rejected = 0
-    for row in raw_rows:
-        checked = strict_quad_row(
-            row,
-            us_vvm_required=us_vvm_required,
-            sa_deep_coil=sa_deep_coil,
-            sa_strict_candle=sa_strict_candle,
-        )
-        if checked is not None:
-            filtered.append(checked)
-        else:
-            rejected += 1
+    msg = _build_message(workspace, extra_dir)
+    print(msg)
 
-    out_dir = workspace / "out"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not token or not chat_id:
+        print("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID; skipped sending.")
+        return 0
 
-    out_path = out_dir / "quad-data.json"
-    payload = {
-        "updated_at": updated_at,
-        "source": src_label,
-        "quad_rule": (
-            "sa: all4<20 + green hammer/marubozu | "
-            "us_buy: s9>20 & s14,s40,s60<20 | us_sell: s9<80 & s14,s40,s60>80"
-        ),
-        "sa_vvm_required": False,
-        "sa_deep_coil": sa_deep_coil,
-        "sa_strict_candle": sa_strict_candle,
-        "us_vvm_required": us_vvm_required,
-        "rejected_count": rejected,
-        "rows": filtered,
-    }
-    out_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-
-    watch_path = out_dir / "quad-sa-watch.json"
-    watch_payload = {
-        "updated_at": updated_at,
-        "market": "SA",
-        "rule": "coil_watch: under_20_count>=3 (READY_REVERSAL if candle_ok else COIL_WATCH)",
-        "count": len(sa_watch_rows),
-        "scanned_sa": sa_diag["total_sa_symbols"],
-        "diagnostics": sa_diag,
-        "top_candidates": sa_watch_rows[:5],
-        "rows": sa_watch_rows,
-    }
-    watch_path.write_text(
-        json.dumps(watch_payload, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-
-    print(
-        f"Wrote {len(filtered)} Quad rows and {len(sa_watch_rows)} SA watch rows "
-        f"(ready={sa_diag['ready_reversal_count']}, coil_watch={sa_diag['coil_watch_count']}, "
-        f"rejected={rejected}, source={src_label}) to {out_path}"
-    )
+    _send_telegram(token, chat_id, msg)
+    print("Telegram notification sent successfully.")
     return 0
 
 
