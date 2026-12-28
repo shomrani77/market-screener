@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-28T19:48:41Z",
+  "updated_at": "2026-12-28T19:52:06Z",
   "market": "SA",
   "rule": "coil_watch: under_20_count>=3 (READY_REVERSAL if candle_ok else COIL_WATCH)",
   "count": 4,
