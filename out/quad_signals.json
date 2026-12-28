@@ -3,47 +3,17 @@
     {
       "market": "sa",
       "side": "buy",
-      "sym": "1060",
-      "tv": "TADAWUL:1060",
+      "sym": "4031",
+      "tv": "TADAWUL:4031",
       "tf": "1D",
-      "price": 31.5,
-      "stoch_9": 22.0,
-      "stoch_14": 17.5,
-      "stoch_40": 14.2,
-      "stoch_60": 12.8,
+      "price": 19.51,
+      "stoch_9": 28.0,
+      "stoch_14": 19.0,
+      "stoch_40": 16.5,
+      "stoch_60": 15.0,
       "pattern": "HL",
       "vvm_color": "green",
-      "vvm_val": 18.4
-    },
-    {
-      "market": "us",
-      "side": "buy",
-      "sym": "NVDA",
-      "tv": "NASDAQ:NVDA",
-      "tf": "5m",
-      "price": 138.0,
-      "stoch_9": 21.0,
-      "stoch_14": 18.0,
-      "stoch_40": 15.5,
-      "stoch_60": 11.2,
-      "pattern": "DIV",
-      "vvm_color": "green",
-      "vvm_val": 21.6
-    },
-    {
-      "market": "us",
-      "side": "sell",
-      "sym": "AMD",
-      "tv": "NASDAQ:AMD",
-      "tf": "5m",
-      "price": 124.5,
-      "stoch_9": 78.5,
-      "stoch_14": 83.0,
-      "stoch_40": 86.2,
-      "stoch_60": 89.0,
-      "pattern": "LH",
-      "vvm_color": "red",
-      "vvm_val": 19.2
+      "vvm_val": 12.0
     }
   ]
 }
