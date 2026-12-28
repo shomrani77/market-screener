@@ -60,9 +60,9 @@ def _count_market_rows(data: Any, market: str) -> int:
 def _search_roots(workspace: Path, extra_dir: Path | None) -> list[Path]:
     roots: list[Path] = []
     for p in (
-        extra_dir,
         workspace,
         workspace / "market-screener",
+        extra_dir,
         Path("/tmp/flip-desk-repo"),
     ):
         if p is not None and p not in roots:
