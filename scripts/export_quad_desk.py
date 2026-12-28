@@ -92,7 +92,7 @@ def _detect_pattern(candles: list[dict[str, float]], side: str) -> str:
 
 
 def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
-    for rel in ("out/quad-candidates.json", "quad-candidates.json"):
+    for rel in ("out/quad-candidates.json", "quad-candidates.json", "out/quad_signals.json"):
         rows = _load_json_rows(workspace / rel)
         if rows:
             return rows, f"file:{rel}"
@@ -178,7 +178,7 @@ def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
     return yahoo_rows, "yahoo_closed_watchlist"
 
 
-def strict_quad_row(row: dict[str, Any]) -> dict[str, Any] | None:
+def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     if row.get("is_closed") is not True:
@@ -228,6 +228,14 @@ def strict_quad_row(row: dict[str, Any]) -> dict[str, Any] | None:
         out["vvm_check"] = "skipped_sa_manual_review"
         return out
 
+    # الأمريكي: مراجعة مؤقتة بدون VVM عند ضبط US_VVM_REQUIRED=0
+    if not us_vvm_required:
+        out["vvm_required"] = False
+        out["vvm_check"] = "skipped_us_manual_review"
+        out.setdefault("vvm_color", "na")
+        out.setdefault("vvm_val", None)
+        return out
+
     # الأمريكي: الإبقاء على شرط VVM الصارم (12-30)
     try:
         vvm_val = float(row.get("vvm_val"))
@@ -250,12 +258,13 @@ def strict_quad_row(row: dict[str, Any]) -> dict[str, Any] | None:
 
 def main() -> int:
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", ".")).resolve()
+    us_vvm_required = os.environ.get("US_VVM_REQUIRED", "1").strip() != "0"
     raw_rows, src_label = _load_candidate_rows(workspace)
 
     filtered: list[dict[str, Any]] = []
     rejected = 0
     for row in raw_rows:
-        checked = strict_quad_row(row)
+        checked = strict_quad_row(row, us_vvm_required=us_vvm_required)
         if checked is not None:
             filtered.append(checked)
         else:
@@ -267,12 +276,15 @@ def main() -> int:
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": src_label,
         "sa_vvm_required": False,
-        "us_vvm_required": True,
+        "us_vvm_required": us_vvm_required,
         "rejected_count": rejected,
         "rows": filtered,
     }
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"Wrote {len(filtered)} Quad rows (rejected={rejected}, source={src_label}) to {out_path}")
+    print(
+        f"Wrote {len(filtered)} Quad rows (rejected={rejected}, source={src_label}, "
+        f"us_vvm_required={us_vvm_required}) to {out_path}"
+    )
     return 0
 
 
