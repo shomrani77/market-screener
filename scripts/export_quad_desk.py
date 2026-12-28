@@ -39,8 +39,13 @@ def _load_json_rows(path: Path) -> list[dict[str, Any]]:
     return _extract_market_rows(data)
 
 
-def _fetch_yahoo_closed_candles(symbol: str, range_str: str = "6mo", interval: str = "1d") -> list[dict[str, float]]:
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range={range_str}&interval={interval}"
+def _fetch_yahoo_closed_candles(
+    symbol: str, range_str: str = "6mo", interval: str = "1d"
+) -> list[dict[str, float]]:
+    url = (
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+        f"?range={range_str}&interval={interval}"
+    )
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -53,18 +58,56 @@ def _fetch_yahoo_closed_candles(symbol: str, range_str: str = "6mo", interval: s
         return []
 
     quote = (result.get("indicators", {}).get("quote") or [{}])[0]
+    opens = quote.get("open") or []
     highs = quote.get("high") or []
     lows = quote.get("low") or []
     closes = quote.get("close") or []
 
     candles: list[dict[str, float]] = []
-    for h, l, c in zip(highs, lows, closes):
-        if h is None or l is None or c is None:
+    for o, h, l, c in zip(opens, highs, lows, closes):
+        if None in (o, h, l, c):
             continue
-        candles.append({"high": float(h), "low": float(l), "close": float(c)})
+        candles.append(
+            {
+                "open": float(o),
+                "high": float(h),
+                "low": float(l),
+                "close": float(c),
+            }
+        )
 
     # استبعاد آخر شمعة لضمان إغلاق مؤكد
     return candles[:-1] if len(candles) > 1 else []
+
+
+def _classify_sa_candle(candles: list[dict[str, float]]) -> str | None:
+    if len(candles) < 2:
+        return None
+    prev_c = candles[-2]
+    curr = candles[-1]
+
+    o, h, l, c = curr["open"], curr["high"], curr["low"], curr["close"]
+    rng = h - l
+    if rng <= 0:
+        return None
+
+    # شمعة خضراء مغلقة أعلى من إغلاق الشمعة السابقة
+    if not (c > o and c > prev_c["close"]):
+        return None
+
+    body = c - o
+    upper_wick = h - c
+    lower_wick = o - l
+
+    # ماروبوزو (جسم قوي وذيول صغيرة جداً)
+    if (body / rng) >= 0.75 and (upper_wick / rng) <= 0.15 and (lower_wick / rng) <= 0.15:
+        return "MARUBOZU"
+
+    # همر صاعد (ذيل سفلي طويل وذيل علوي صغير جداً)
+    if lower_wick >= (2.0 * body) and (upper_wick / rng) <= 0.15:
+        return "HAMMER"
+
+    return None
 
 
 def _stoch_k(candles: list[dict[str, float]], period: int) -> float | None:
@@ -81,7 +124,11 @@ def _stoch_k(candles: list[dict[str, float]], period: int) -> float | None:
 def _detect_pattern(candles: list[dict[str, float]], side: str) -> str:
     if len(candles) < 5:
         return ""
-    c_prev2, c_prev1, c_now = candles[-3]["close"], candles[-2]["close"], candles[-1]["close"]
+    c_prev2, c_prev1, c_now = (
+        candles[-3]["close"],
+        candles[-2]["close"],
+        candles[-1]["close"],
+    )
     if side == "buy":
         if c_now > c_prev1 and c_prev1 >= c_prev2:
             return "HL"
@@ -91,17 +138,24 @@ def _detect_pattern(candles: list[dict[str, float]], side: str) -> str:
     return "DIV" if c_now < c_prev2 else ""
 
 
-def _build_yahoo_watchlist_rows(workspace: Path) -> list[dict[str, Any]]:
+def _build_yahoo_watchlist_rows(
+    workspace: Path, sa_deep_coil: bool, sa_strict_candle: bool
+) -> list[dict[str, Any]]:
     items = _load_json_rows(workspace / "data.json")
     yahoo_rows: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
 
     for item in items:
-        sym = str(item.get("sym") or item.get("symbol") or item.get("الرمز") or "").strip().upper()
+        sym = str(
+            item.get("sym") or item.get("symbol") or item.get("الرمز") or ""
+        ).strip().upper()
         if not sym:
             continue
 
-        market = str(item.get("market") or ("SA" if sym.endswith(".SR") or sym.isdigit() else "US")).strip().upper()
+        market = str(
+            item.get("market")
+            or ("SA" if sym.endswith(".SR") or sym.isdigit() else "US")
+        ).strip().upper()
         if market not in {"SA", "US"}:
             continue
 
@@ -122,41 +176,57 @@ def _build_yahoo_watchlist_rows(workspace: Path) -> list[dict[str, Any]]:
         if None in (s9, s14, s40, s60):
             continue
 
-        side = "buy" if market == "SA" else ("buy" if s14 <= 20 else "sell")
+        candle_pattern: str | None = None
+        if market == "SA":
+            side = "buy"
+            candle_pattern = _classify_sa_candle(candles)
+            if sa_strict_candle and candle_pattern is None:
+                continue
+        else:
+            side = "buy" if s14 <= 20 else "sell"
+
         pattern = _detect_pattern(candles, side)
         if not pattern:
             continue
 
         name = str(item.get("الاسم") or item.get("name") or sym).strip()
-        yahoo_rows.append(
-            {
-                "market": market,
-                "side": side,
-                "sym": sym,
-                "name": name,
-                "tv": f"TADAWUL:{sym}" if market == "SA" else sym,
-                "tf": "1D",
-                "price": round(candles[-1]["close"], 2),
-                "stoch_9": s9,
-                "stoch_14": s14,
-                "stoch_40": s40,
-                "stoch_60": s60,
-                "pattern": pattern,
-                "source": "yahoo_closed_quad_core",
-                "is_closed": True,
-                "vvm_color": "na",
-                "vvm_val": None,
-            }
-        )
+        row: dict[str, Any] = {
+            "market": market,
+            "side": side,
+            "sym": sym,
+            "name": name,
+            "tv": f"TADAWUL:{sym}" if market == "SA" else sym,
+            "tf": "1D",
+            "price": round(candles[-1]["close"], 2),
+            "stoch_9": s9,
+            "stoch_14": s14,
+            "stoch_40": s40,
+            "stoch_60": s60,
+            "pattern": pattern,
+            "source": "yahoo_closed_quad_core",
+            "is_closed": True,
+            "vvm_color": "na",
+            "vvm_val": None,
+        }
+        if market == "SA":
+            row["candle_pattern"] = candle_pattern or "NONE"
+            row["sa_deep_coil"] = sa_deep_coil
+        yahoo_rows.append(row)
 
     return yahoo_rows
 
 
-def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
+def _load_candidate_rows(
+    workspace: Path, sa_deep_coil: bool, sa_strict_candle: bool
+) -> tuple[list[dict[str, Any]], str]:
     merged: list[dict[str, Any]] = []
     sources: list[str] = []
 
-    for rel in ("out/quad-candidates.json", "quad-candidates.json", "out/quad_signals.json"):
+    for rel in (
+        "out/quad-candidates.json",
+        "quad-candidates.json",
+        "out/quad_signals.json",
+    ):
         rows = _load_json_rows(workspace / rel)
         if rows:
             merged.extend(rows)
@@ -175,7 +245,9 @@ def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
         except Exception:
             pass
 
-    yahoo_rows = _build_yahoo_watchlist_rows(workspace)
+    yahoo_rows = _build_yahoo_watchlist_rows(
+        workspace, sa_deep_coil=sa_deep_coil, sa_strict_candle=sa_strict_candle
+    )
     if yahoo_rows:
         merged.extend(yahoo_rows)
         sources.append("yahoo_closed_watchlist")
@@ -184,7 +256,9 @@ def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
     seen: set[tuple[str, str, str]] = set()
     for row in merged:
         market = str(row.get("market", "")).strip().upper()
-        sym = str(row.get("sym") or row.get("symbol") or row.get("الرمز") or "").strip().upper()
+        sym = str(
+            row.get("sym") or row.get("symbol") or row.get("الرمز") or ""
+        ).strip().upper()
         tf = str(row.get("tf", "1D")).strip().upper()
         if not market or not sym:
             continue
@@ -201,7 +275,12 @@ def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
     return deduped, "+".join(sources) if sources else "none"
 
 
-def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[str, Any] | None:
+def strict_quad_row(
+    row: dict[str, Any],
+    us_vvm_required: bool = True,
+    sa_deep_coil: bool = True,
+    sa_strict_candle: bool = True,
+) -> dict[str, Any] | None:
     if not isinstance(row, dict) or row.get("is_closed") is not True:
         return None
 
@@ -228,13 +307,24 @@ def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[s
     except Exception:
         return None
 
-    # القاعدة الأساسية: 9 فوق 20، والباقي (14, 40, 60) تحت 20 للشراء (وعكسها للبيع)
-    if side == "buy":
-        if not (s9 > 20.0 and s14 < 20.0 and s40 < 20.0 and s60 < 20.0):
+    if market == "SA":
+        if sa_deep_coil:
+            if not (s9 < 20.0 and s14 < 20.0 and s40 < 20.0 and s60 < 20.0):
+                return None
+        else:
+            if not (s9 > 20.0 and s14 < 20.0 and s40 < 20.0 and s60 < 20.0):
+                return None
+
+        candle_pat = str(row.get("candle_pattern", "")).strip().upper()
+        if sa_strict_candle and candle_pat not in {"MARUBOZU", "HAMMER"}:
             return None
     else:
-        if not (s9 < 80.0 and s14 > 80.0 and s40 > 80.0 and s60 > 80.0):
-            return None
+        if side == "buy":
+            if not (s9 > 20.0 and s14 < 20.0 and s40 < 20.0 and s60 < 20.0):
+                return None
+        else:
+            if not (s9 < 80.0 and s14 > 80.0 and s40 > 80.0 and s60 > 80.0):
+                return None
 
     out = dict(row)
     out["market"] = market
@@ -245,12 +335,20 @@ def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[s
     out["stoch_14"] = s14
     out["stoch_40"] = s40
     out["stoch_60"] = s60
-    out["quad_rule"] = "s9_gt_20_others_lt_20" if side == "buy" else "s9_lt_80_others_gt_80"
 
     if market == "SA":
+        out["quad_rule"] = (
+            "sa_all4_lt_20_hammer_or_marubozu"
+            if (sa_deep_coil and sa_strict_candle)
+            else ("sa_all4_lt_20" if sa_deep_coil else "s9_gt_20_others_lt_20")
+        )
         out["vvm_required"] = False
         out["vvm_check"] = "skipped_sa_manual_review"
         return out
+
+    out["quad_rule"] = (
+        "s9_gt_20_others_lt_20" if side == "buy" else "s9_lt_80_others_gt_80"
+    )
 
     if not us_vvm_required:
         out["vvm_required"] = False
@@ -281,12 +379,22 @@ def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[s
 def main() -> int:
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", ".")).resolve()
     us_vvm_required = os.environ.get("US_VVM_REQUIRED", "1").strip() != "0"
-    raw_rows, src_label = _load_candidate_rows(workspace)
+    sa_deep_coil = os.environ.get("SA_DEEP_COIL", "1").strip() != "0"
+    sa_strict_candle = os.environ.get("SA_STRICT_CANDLE", "1").strip() != "0"
+
+    raw_rows, src_label = _load_candidate_rows(
+        workspace, sa_deep_coil=sa_deep_coil, sa_strict_candle=sa_strict_candle
+    )
 
     filtered: list[dict[str, Any]] = []
     rejected = 0
     for row in raw_rows:
-        checked = strict_quad_row(row, us_vvm_required=us_vvm_required)
+        checked = strict_quad_row(
+            row,
+            us_vvm_required=us_vvm_required,
+            sa_deep_coil=sa_deep_coil,
+            sa_strict_candle=sa_strict_candle,
+        )
         if checked is not None:
             filtered.append(checked)
         else:
@@ -297,15 +405,23 @@ def main() -> int:
     payload = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": src_label,
-        "quad_rule": "buy: s9>20 & s14,s40,s60<20 | sell: s9<80 & s14,s40,s60>80",
+        "quad_rule": (
+            "sa: all4<20 + green hammer/marubozu | "
+            "us_buy: s9>20 & s14,s40,s60<20 | us_sell: s9<80 & s14,s40,s60>80"
+        ),
         "sa_vvm_required": False,
+        "sa_deep_coil": sa_deep_coil,
+        "sa_strict_candle": sa_strict_candle,
         "us_vvm_required": us_vvm_required,
         "rejected_count": rejected,
         "rows": filtered,
     }
-    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    out_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     print(
         f"Wrote {len(filtered)} Quad rows (rejected={rejected}, source={src_label}, "
+        f"sa_deep_coil={sa_deep_coil}, sa_strict_candle={sa_strict_candle}, "
         f"us_vvm_required={us_vvm_required}) to {out_path}"
     )
     return 0
