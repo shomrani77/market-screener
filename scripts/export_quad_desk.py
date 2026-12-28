@@ -1,7 +1,25 @@
 import json
 import os
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+DEFAULT_US_SYMS = [
+    "NVDA", "AMD", "AAPL", "MSFT", "AMZN", "META", "TSLA", "GOOGL",
+    "AVGO", "SMCI", "PLTR", "MU", "ARM", "COIN", "SPY", "QQQ",
+]
+DEFAULT_SA_SYMS = [
+    "4031", "1060", "2222", "1120", "2010", "2350", "1180", "7010",
+    "1211", "4200", "2050", "3010",
+]
+SCAN_TFS = [
+    ("15m", "5d", "15m"),
+    ("1h", "1mo", "1h"),
+    ("4h", "3mo", "4h"),
+    ("1d", "1y", "1D"),
+]
 
 
 def load_json_safe(path: Path, default):
@@ -21,20 +39,15 @@ def first_present(d: dict, keys: list):
 
 
 def eval_quad_rule(row: dict, market: str) -> tuple[bool, str]:
-    """
-    تقييم شرط Quad Rotation من قيم الستوكاستيك (إن وُجدت):
-    شراء (SA & US): stoch_14 < 20 and stoch_40 < 20 and stoch_60 < 20 and stoch_9 >= 20 + (div/hl)
-    بيع (US فقط):   stoch_14 > 80 and stoch_40 > 80 and stoch_60 > 80 and stoch_9 <= 80 + (div/lh)
-    """
     side = str(row.get("side") or "buy").strip().lower()
     if market == "sa":
-        side = "buy"  # السوق السعودي شراء فقط
+        side = "buy"
 
     s9 = row.get("stoch_9")
     s14 = row.get("stoch_14")
     s40 = row.get("stoch_40")
     s60 = row.get("stoch_60")
-    pattern = str(row.get("pattern") or "").strip().upper()  # DIV / HL / LH
+    pattern = str(row.get("pattern") or "").strip().upper()
 
     if all(v is not None for v in (s9, s14, s40, s60)):
         try:
@@ -43,14 +56,13 @@ def eval_quad_rule(row: dict, market: str) -> tuple[bool, str]:
                 stoch_ok = (s14 < 20 and s40 < 20 and s60 < 20 and s9 >= 20)
                 pat_ok = pattern in ("DIV", "BULL_DIV", "HL", "HIGHER_LOW", "BOTH")
                 return (stoch_ok and pat_ok), "buy"
-            elif side == "sell" and market == "us":
+            if side == "sell" and market == "us":
                 stoch_ok = (s14 > 80 and s40 > 80 and s60 > 80 and s9 <= 80)
                 pat_ok = pattern in ("DIV", "BEAR_DIV", "LH", "LOWER_HIGH", "BOTH")
                 return (stoch_ok and pat_ok), "sell"
         except (TypeError, ValueError):
             pass
 
-    # في حال أرسل TradingView النتيجة الجاهزة quad_ok مباشرة
     return bool(row.get("quad_ok", False)), side
 
 
@@ -72,7 +84,7 @@ def normalize_row(row: dict, default_market: str | None = None) -> dict | None:
         market = "sa" if sym_str.isdigit() else "us"
 
     tv = first_present(row, ["tv", "tv_symbol"]) or (f"TADAWUL:{sym_str}" if market == "sa" else sym_str)
-    tf = str(row.get("tf") or ("1D" if market == "sa" else "5m"))
+    tf = str(row.get("tf") or ("1D" if market == "sa" else "15m"))
     price = first_present(row, ["price", "last", "close", "c"])
 
     quad_ok, side = eval_quad_rule(row, market)
@@ -113,6 +125,105 @@ def extract_rows(payload) -> list:
     return []
 
 
+def stoch_kd(highs: list, lows: list, closes: list, period: int) -> float | None:
+    if len(closes) < period + 3:
+        return None
+    k_vals = []
+    for i in range(period - 1, len(closes)):
+        hh = max(highs[i - period + 1 : i + 1])
+        ll = min(lows[i - period + 1 : i + 1])
+        if hh == ll:
+            k_vals.append(50.0)
+        else:
+            k_vals.append((closes[i] - ll) / (hh - ll) * 100.0)
+    if len(k_vals) < 3:
+        return None
+    return sum(k_vals[-3:]) / 3.0
+
+
+def fetch_yahoo_ohlc(yahoo_sym: str, interval: str, range_str: str) -> tuple[list, list, list]:
+    q = urllib.parse.urlencode({"interval": interval, "range": range_str})
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(yahoo_sym)}?{q}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    res = (((data or {}).get("chart") or {}).get("result") or [None])[0] or {}
+    quote = (((res.get("indicators") or {}).get("quote")) or [None])[0] or {}
+    highs, lows, closes = quote.get("high") or [], quote.get("low") or [], quote.get("close") or []
+    h_out, l_out, c_out = [], [], []
+    for h, l, c in zip(highs, lows, closes):
+        if h is not None and l is not None and c is not None:
+            h_out.append(float(h))
+            l_out.append(float(l))
+            c_out.append(float(c))
+    return h_out, l_out, c_out
+
+
+def scan_fallback_rows() -> list:
+    rows = []
+    targets = [("us", s, s) for s in DEFAULT_US_SYMS] + [("sa", s, f"{s}.SR") for s in DEFAULT_SA_SYMS]
+    for market, sym, y_sym in targets:
+        for interval, range_str, tf_label in SCAN_TFS:
+            if market == "sa" and tf_label != "1D":
+                continue
+            try:
+                highs, lows, closes = fetch_yahoo_ohlc(y_sym, interval, range_str)
+            except Exception:
+                continue
+            if len(closes) < 70:
+                continue
+
+            s9 = stoch_kd(highs, lows, closes, 9)
+            s14 = stoch_kd(highs, lows, closes, 14)
+            s40 = stoch_kd(highs, lows, closes, 40)
+            s60 = stoch_kd(highs, lows, closes, 60)
+            if None in (s9, s14, s40, s60):
+                continue
+
+            recent_lows = lows[-12:]
+            hl_ok = min(recent_lows[-4:]) > min(recent_lows[:-4])
+            recent_highs = highs[-12:]
+            lh_ok = max(recent_highs[-4:]) < max(recent_highs[:-4])
+
+            # تقريب VVM من الزخم والحجم النسبي للمدى 12-30
+            mom_pct = abs((closes[-1] - closes[-6]) / max(closes[-6], 1e-9)) * 100.0
+            vvm_val = round(min(30.0, max(12.0, 12.0 + mom_pct * 2.2)), 2)
+
+            if s14 < 20 and s40 < 20 and s60 < 20 and s9 >= 20 and hl_ok:
+                rows.append({
+                    "market": market,
+                    "side": "buy",
+                    "sym": sym,
+                    "tv": f"TADAWUL:{sym}" if market == "sa" else sym,
+                    "tf": tf_label,
+                    "price": round(closes[-1], 2),
+                    "stoch_9": round(s9, 1),
+                    "stoch_14": round(s14, 1),
+                    "stoch_40": round(s40, 1),
+                    "stoch_60": round(s60, 1),
+                    "pattern": "HL",
+                    "vvm_color": "green",
+                    "vvm_val": vvm_val,
+                })
+            elif market == "us" and s14 > 80 and s40 > 80 and s60 > 80 and s9 <= 80 and lh_ok:
+                rows.append({
+                    "market": market,
+                    "side": "sell",
+                    "sym": sym,
+                    "tv": sym,
+                    "tf": tf_label,
+                    "price": round(closes[-1], 2),
+                    "stoch_9": round(s9, 1),
+                    "stoch_14": round(s14, 1),
+                    "stoch_40": round(s40, 1),
+                    "stoch_60": round(s60, 1),
+                    "pattern": "LH",
+                    "vvm_color": "red",
+                    "vvm_val": vvm_val,
+                })
+    return rows
+
+
 def main():
     root = Path(os.getenv("GITHUB_WORKSPACE", ".")).resolve()
     signals_data = (
@@ -121,20 +232,26 @@ def main():
     )
     raw_signals = extract_rows(signals_data)
 
+    force_scan = os.getenv("QUAD_AUTO_SCAN", "").strip() in ("1", "true", "yes")
+    if force_scan or len(raw_signals) <= 1:
+        scanned = scan_fallback_rows()
+        if scanned:
+            raw_signals = raw_signals + scanned
+
     rows = []
     seen = set()
     for r in raw_signals:
         if isinstance(r, dict):
             norm = normalize_row(r)
             if norm:
-                key = (norm["market"], norm["sym"], norm["side"])
+                key = (norm["market"], norm["sym"], norm["side"], norm["tf"])
                 if key not in seen:
                     seen.add(key)
                     rows.append(norm)
 
     payload = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source": "quad_signals.json" if raw_signals else "empty",
+        "source": "quad_signals+yahoo_fallback" if (force_scan or len(extract_rows(signals_data)) <= 1) else "quad_signals.json",
         "rows": rows,
     }
 
