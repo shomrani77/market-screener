@@ -144,10 +144,12 @@ def _horse_badge(row: dict[str, Any], idx: int) -> str:
         stop = html.escape(str(plan.get("stop", "-")))
         tp1 = html.escape(str(plan.get("tp1", "-")))
         tp2 = html.escape(str(plan.get("tp2", "-")))
+        rr = plan.get("rr_tp1")
+        rr_tag = f" | R:R <code>1:{html.escape(str(rr))}</code>" if rr is not None else ""
         plan_line = (
             f"\n   ↳ {label}: <code>{entry}</code> | "
             f"🛑 وقف: <code>{stop}</code> | "
-            f"💰 أهداف: <code>{tp1}</code> / <code>{tp2}</code>"
+            f"💰 أهداف: <code>{tp1}</code> / <code>{tp2}</code>{rr_tag}"
         )
 
     return (
@@ -176,7 +178,9 @@ def _build_message(workspace: Path, extra_dir: Path | None) -> tuple[str, dict[s
         1 for r in watch_rows if isinstance(r, dict) and r.get("watch_status") == "READY_REVERSAL"
     )
     has_trade_plan_count = sum(
-        1 for r in watch_rows if isinstance(r, dict) and isinstance(r.get("trade_plan"), dict) and r.get("trade_plan")
+        1
+        for r in watch_rows
+        if isinstance(r, dict) and isinstance(r.get("trade_plan"), dict) and r.get("trade_plan")
     )
 
     sa_watch_tag = f" (🐎 {watch_count} مراقبة)" if watch_count > 0 else ""
