@@ -1,65 +1,65 @@
-import json
-import os
-import sys
-import urllib.parse
-import urllib.request
-from pathlib import Path
+name: Update Flip Desk Data
 
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 6-12 * * 0-4"
+    - cron: "*/30 14-21 * * 1-5"
 
-def count_rows(path: Path) -> int:
-    if not path.exists():
-        return 0
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return 0
+permissions:
+  contents: read
 
-    if isinstance(data, list):
-        return len(data)
-    if isinstance(data, dict):
-        for key in ("rows", "items", "stocks", "signals", "data"):
-            val = data.get(key)
-            if isinstance(val, list):
-                return len(val)
-    return 0
+jobs:
+  update-desk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout market-screener
+        uses: actions/checkout@v4
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-def main() -> int:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    if not token or not chat_id:
-        print("Telegram credentials not set; skipping notification.")
-        return 0
+      - name: Export desk feeds
+        env:
+          GITHUB_WORKSPACE: ${{ github.workspace }}
+          QUAD_AUTO_SCAN: "1"
+        run: |
+          mkdir -p out
+          python scripts/export_flip_desk.py || true
+          python scripts/export_quad_desk.py
 
-    repo_dir = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/flip-desk-repo")
-    us_count = count_rows(repo_dir / "data.json")
-    sa_count = count_rows(repo_dir / "sa-data.json")
-    quad_count = count_rows(repo_dir / "quad-data.json")
+      - name: Push feeds to flip-desk and notify Telegram
+        env:
+          FLIP_DESK_TOKEN: ${{ secrets.FLIP_DESK_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_WORKSPACE: ${{ github.workspace }}
+        run: |
+          if [ -z "$FLIP_DESK_TOKEN" ]; then
+            echo "Missing FLIP_DESK_TOKEN secret"
+            exit 1
+          fi
 
-    message = (
-        "Flip Desk Updated\n"
-        f"- US Desk ({us_count}): https://shomrani77.github.io/flip-desk/\n"
-        f"- TASI Desk ({sa_count}): https://shomrani77.github.io/flip-desk/sa.html\n"
-        f"- Quad + VVM ({quad_count}): https://shomrani77.github.io/flip-desk/quad.html"
-    )
+          rm -rf /tmp/flip-desk-repo
+          git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" /tmp/flip-desk-repo
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = urllib.parse.urlencode(
-        {
-            "chat_id": chat_id,
-            "text": message,
-            "disable_web_page_preview": "true",
-        }
-    ).encode("utf-8")
+          cp out/data.json /tmp/flip-desk-repo/data.json 2>/dev/null || true
+          cp out/sa-data.json /tmp/flip-desk-repo/sa-data.json 2>/dev/null || true
+          cp out/quad-data.json /tmp/flip-desk-repo/quad-data.json
 
-    request = urllib.request.Request(url, data=payload, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=15) as resp:
-            resp.read()
-    except Exception as exc:
-        print(f"Telegram notification failed: {exc}")
-    return 0
+          cd /tmp/flip-desk-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          git add data.json sa-data.json quad-data.json 2>/dev/null || git add quad-data.json
+          if git diff --staged --quiet; then
+            echo "No changes to push"
+            exit 0
+          fi
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+          git commit -m "chore: update desk feeds including quad-data.json"
+          git push origin main
+
+          python "${GITHUB_WORKSPACE}/scripts/notify_flip_desk.py" /tmp/flip-desk-repo
