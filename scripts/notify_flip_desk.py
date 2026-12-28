@@ -70,21 +70,27 @@ def _search_roots(workspace: Path, extra_dir: Path | None) -> list[Path]:
     return roots
 
 
-def _find_json(roots: list[Path], *rel_paths: str) -> Any:
+def _find_json_with_path(roots: list[Path], *rel_paths: str) -> tuple[Any, Path | None]:
     for root in roots:
         for rel in rel_paths:
-            loaded = _load_json(root / rel)
+            candidate = root / rel
+            loaded = _load_json(candidate)
             if loaded is not None:
-                return loaded
-    return None
+                return loaded, candidate
+    return None, None
 
 
-def _resolve_desk_counts(roots: list[Path]) -> tuple[int, int, int]:
-    desk_data = _find_json(roots, "data.json", "out/data.json")
+def _find_json(roots: list[Path], *rel_paths: str) -> Any:
+    loaded, _ = _find_json_with_path(roots, *rel_paths)
+    return loaded
+
+
+def _resolve_desk_counts(roots: list[Path]) -> tuple[int, int, int, dict[str, str]]:
+    desk_data, desk_path = _find_json_with_path(roots, "data.json", "out/data.json")
     us_count = _count_market_rows(desk_data, "US")
     sa_count = _count_market_rows(desk_data, "SA")
 
-    quad_data = _find_json(roots, "out/quad-data.json", "quad-data.json")
+    quad_data, quad_path = _find_json_with_path(roots, "out/quad-data.json", "quad-data.json")
     quad_count = len(_extract_rows(quad_data))
 
     def _env_override(name: str, default: int) -> int:
@@ -96,10 +102,16 @@ def _resolve_desk_counts(roots: list[Path]) -> tuple[int, int, int]:
         except Exception:
             return default
 
+    sources = {
+        "desk_json": str(desk_path) if desk_path else "NONE",
+        "quad_json": str(quad_path) if quad_path else "NONE",
+    }
+
     return (
         _env_override("US_COUNT", us_count),
         _env_override("SA_COUNT", sa_count),
         _env_override("QUAD_COUNT", quad_count),
+        sources,
     )
 
 
@@ -145,13 +157,15 @@ def _horse_badge(row: dict[str, Any], idx: int) -> str:
     )
 
 
-def _build_message(workspace: Path, extra_dir: Path | None) -> str:
+def _build_message(workspace: Path, extra_dir: Path | None) -> tuple[str, dict[str, Any]]:
     roots = _search_roots(workspace, extra_dir)
-    us_count, sa_count, quad_count = _resolve_desk_counts(roots)
+    us_count, sa_count, quad_count, sources = _resolve_desk_counts(roots)
 
-    sa_watch = _find_json(roots, "out/quad-sa-watch.json", "quad-sa-watch.json")
+    sa_watch, watch_path = _find_json_with_path(roots, "out/quad-sa-watch.json", "quad-sa-watch.json")
     if not isinstance(sa_watch, dict):
         sa_watch = {}
+
+    sources["sa_watch_json"] = str(watch_path) if watch_path else "NONE"
 
     watch_rows = sa_watch.get("top_candidates") or sa_watch.get("rows") or []
     if not isinstance(watch_rows, list):
@@ -160,6 +174,9 @@ def _build_message(workspace: Path, extra_dir: Path | None) -> str:
     watch_count = len(watch_rows)
     ready_count = sum(
         1 for r in watch_rows if isinstance(r, dict) and r.get("watch_status") == "READY_REVERSAL"
+    )
+    has_trade_plan_count = sum(
+        1 for r in watch_rows if isinstance(r, dict) and isinstance(r.get("trade_plan"), dict) and r.get("trade_plan")
     )
 
     sa_watch_tag = f" (🐎 {watch_count} مراقبة)" if watch_count > 0 else ""
@@ -195,7 +212,14 @@ def _build_message(workspace: Path, extra_dir: Path | None) -> str:
             '• SA Watch JSON: <a href="https://shomrani77.github.io/flip-desk/quad-sa-watch.json">quad-sa-watch.json</a>',
         ]
     )
-    return "\n".join(lines)
+
+    debug_info = {
+        "roots": [str(r) for r in roots],
+        "sources": sources,
+        "counts": {"us": us_count, "sa": sa_count, "quad": quad_count, "sa_watch": watch_count},
+        "trade_plan_rows": has_trade_plan_count,
+    }
+    return "\n".join(lines), debug_info
 
 
 def _send_telegram(token: str, chat_id: str, text: str) -> None:
@@ -233,7 +257,8 @@ def main() -> int:
         or ""
     ).strip()
 
-    msg = _build_message(workspace, extra_dir)
+    msg, debug_info = _build_message(workspace, extra_dir)
+    print(f"[debug] {json.dumps(debug_info, ensure_ascii=False)}")
     print(msg)
 
     if not token or not chat_id:
