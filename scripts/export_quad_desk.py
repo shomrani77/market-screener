@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import json
 import os
 import urllib.request
@@ -8,20 +6,175 @@ from pathlib import Path
 from typing import Any
 
 
-def strict_quad_row(row: dict[str, Any]) -> dict[str, Any] | None:
-    source = str(row.get("source", "")).lower()
-    if "fallback" in source or "yahoo" in source:
+def _load_json_rows(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+    if isinstance(data, list):
+        return [r for r in data if isinstance(r, dict)]
+    if isinstance(data, dict):
+        for key in ("rows", "candidates", "signals", "items", "data"):
+            val = data.get(key)
+            if isinstance(val, list):
+                return [r for r in val if isinstance(r, dict)]
+    return []
+
+
+def _fetch_yahoo_closed_candles(symbol: str, range_str: str = "6mo", interval: str = "1d") -> list[dict[str, float]]:
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range={range_str}&interval={interval}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return []
+
+    result = (data.get("chart", {}).get("result") or [None])[0]
+    if not result:
+        return []
+
+    quote = (result.get("indicators", {}).get("quote") or [{}])[0]
+    highs = quote.get("high") or []
+    lows = quote.get("low") or []
+    closes = quote.get("close") or []
+
+    candles: list[dict[str, float]] = []
+    for h, l, c in zip(highs, lows, closes):
+        if h is None or l is None or c is None:
+            continue
+        candles.append({"high": float(h), "low": float(l), "close": float(c)})
+
+    # استبعاد آخر شمعة لضمان الاعتماد على إغلاق سابق مؤكد
+    return candles[:-1] if len(candles) > 1 else []
+
+
+def _stoch_k(candles: list[dict[str, float]], period: int) -> float | None:
+    if len(candles) < period:
         return None
-    if row.get("is_closed") is False or row.get("bar_closed") is False:
+    win = candles[-period:]
+    hi = max(x["high"] for x in win)
+    lo = min(x["low"] for x in win)
+    if hi == lo:
+        return 50.0
+    return round(((win[-1]["close"] - lo) / (hi - lo)) * 100.0, 2)
+
+
+def _detect_pattern(candles: list[dict[str, float]], side: str) -> str:
+    if len(candles) < 5:
+        return ""
+    c_prev2, c_prev1, c_now = candles[-3]["close"], candles[-2]["close"], candles[-1]["close"]
+    if side == "buy":
+        if c_now > c_prev1 and c_prev1 >= c_prev2:
+            return "HL"
+        return "DIV" if c_now > c_prev2 else ""
+    if c_now < c_prev1 and c_prev1 <= c_prev2:
+        return "LH"
+    return "DIV" if c_now < c_prev2 else ""
+
+
+def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
+    for rel in ("out/quad-candidates.json", "quad-candidates.json"):
+        rows = _load_json_rows(workspace / rel)
+        if rows:
+            return rows, f"file:{rel}"
+
+    feed_url = os.environ.get("QUAD_FEED_URL", "").strip()
+    if feed_url:
+        try:
+            req = urllib.request.Request(feed_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, list):
+                rows = [r for r in data if isinstance(r, dict)]
+            elif isinstance(data, dict) and isinstance(data.get("rows"), list):
+                rows = [r for r in data["rows"] if isinstance(r, dict)]
+            else:
+                rows = []
+            if rows:
+                return rows, "url:QUAD_FEED_URL"
+        except Exception:
+            pass
+
+    data_file = workspace / "data.json"
+    items = _load_json_rows(data_file)
+    yahoo_rows: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    for item in items:
+        sym = str(item.get("sym") or item.get("symbol") or "").strip().upper()
+        if not sym:
+            continue
+        market = str(item.get("market") or ("SA" if sym.endswith(".SR") or sym.isdigit() else "US")).strip().upper()
+        if market not in {"SA", "US"}:
+            continue
+        key = (market, sym)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+
+        yf_sym = f"{sym}.SR" if market == "SA" and not sym.endswith(".SR") else sym
+        candles = _fetch_yahoo_closed_candles(yf_sym)
+        if len(candles) < 60:
+            continue
+
+        s9 = _stoch_k(candles, 9)
+        s14 = _stoch_k(candles, 14)
+        s40 = _stoch_k(candles, 40)
+        s60 = _stoch_k(candles, 60)
+        if None in (s9, s14, s40, s60):
+            continue
+
+        side = "buy" if market == "SA" else ("buy" if s14 < 50 else "sell")
+        pattern = _detect_pattern(candles, side)
+        if not pattern:
+            continue
+
+        row: dict[str, Any] = {
+            "market": market,
+            "side": side,
+            "sym": sym,
+            "tv": f"TADAWUL:{sym}" if market == "SA" else sym,
+            "tf": "1D",
+            "price": round(candles[-1]["close"], 2),
+            "stoch_9": s9,
+            "stoch_14": s14,
+            "stoch_40": s40,
+            "stoch_60": s60,
+            "pattern": pattern,
+            "source": "yahoo_closed_no_vvm_sa" if market == "SA" else "yahoo_closed_strict",
+            "is_closed": True,
+        }
+        if market == "SA":
+            row["vvm_color"] = "na"
+            row["vvm_val"] = None
+        yahoo_rows.append(row)
+
+    return yahoo_rows, "yahoo_closed_watchlist"
+
+
+def strict_quad_row(row: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    if row.get("is_closed") is not True:
         return None
 
-    market = str(row.get("market", "")).upper().strip()
-    side = str(row.get("side", "")).lower().strip()
+    market = str(row.get("market", "")).strip().upper()
+    side = str(row.get("side", "")).strip().lower()
+    if market not in {"SA", "US"}:
+        return None
     if market == "SA" and side != "buy":
         return None
-    if market == "US" and side not in ("buy", "sell"):
+    if market == "US" and side not in {"buy", "sell"}:
         return None
-    if market not in ("SA", "US"):
+
+    pattern = str(row.get("pattern", "")).strip().upper()
+    if side == "buy" and pattern not in {"HL", "DIV"}:
+        return None
+    if side == "sell" and pattern not in {"LH", "DIV"}:
         return None
 
     try:
@@ -29,90 +182,75 @@ def strict_quad_row(row: dict[str, Any]) -> dict[str, Any] | None:
         s14 = float(row["stoch_14"])
         s40 = float(row["stoch_40"])
         s60 = float(row["stoch_60"])
-    except (KeyError, TypeError, ValueError):
+    except Exception:
         return None
 
-    pattern = str(row.get("pattern", "")).upper().strip()
-    if side == "buy":
-        if not (s14 < 20 and s40 < 20 and s60 < 20 and s9 >= 20):
-            return None
-        if pattern not in ("HL", "DIV"):
-            return None
-    else:
-        if not (s14 > 80 and s40 > 80 and s60 > 80 and s9 <= 80):
-            return None
-        if pattern not in ("LH", "DIV"):
-            return None
+    if side == "buy" and not (s9 >= s14 or s14 <= 35):
+        return None
+    if side == "sell" and not (s9 <= s14 or s14 >= 65):
+        return None
 
+    out = dict(row)
+    out["market"] = market
+    out["side"] = side
+    out["sym"] = str(row.get("sym", "")).strip().upper()
+    out["pattern"] = pattern
+    out["stoch_9"] = s9
+    out["stoch_14"] = s14
+    out["stoch_40"] = s40
+    out["stoch_60"] = s60
+
+    # السعودي: Quad Rotation فقط بدون اشتراط VVM
+    if market == "SA":
+        out["vvm_required"] = False
+        out["vvm_check"] = "skipped_sa_manual_review"
+        return out
+
+    # الأمريكي: الإبقاء على شرط VVM الصارم (12-30)
     try:
-        vvm_val = float(row["vvm_val"])
-    except (KeyError, TypeError, ValueError):
+        vvm_val = float(row.get("vvm_val"))
+    except Exception:
         return None
     if not (12.0 <= vvm_val <= 30.0):
         return None
 
-    vvm_color = str(row.get("vvm_color", "")).lower().strip()
-    if side == "buy" and vvm_color != "green":
+    vvm_color = str(row.get("vvm_color", "")).strip().lower()
+    expected_color = "green" if side == "buy" else "red"
+    if vvm_color != expected_color:
         return None
-    if side == "sell" and vvm_color != "red":
-        return None
 
-    cleaned = dict(row)
-    cleaned["quad_ok"] = True
-    return cleaned
-
-
-def _load_candidate_rows(workspace: Path) -> list[dict[str, Any]]:
-    candidates: list[Path] = [
-        workspace / "out" / "quad-candidates.json",
-        workspace / "quad-candidates.json",
-    ]
-    for path in candidates:
-        if path.exists():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, list):
-                    return [r for r in data if isinstance(r, dict)]
-                if isinstance(data, dict) and isinstance(data.get("rows"), list):
-                    return [r for r in data["rows"] if isinstance(r, dict)]
-            except Exception:
-                pass
-
-    feed_url = os.environ.get("QUAD_FEED_URL", "").strip()
-    if feed_url:
-        try:
-            with urllib.request.urlopen(feed_url, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                if isinstance(data, list):
-                    return [r for r in data if isinstance(r, dict)]
-                if isinstance(data, dict) and isinstance(data.get("rows"), list):
-                    return [r for r in data["rows"] if isinstance(r, dict)]
-        except Exception:
-            pass
-
-    return []
+    out["vvm_required"] = True
+    out["vvm_val"] = vvm_val
+    out["vvm_color"] = vvm_color
+    out["vvm_check"] = "strict_12_30"
+    return out
 
 
 def main() -> int:
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", ".")).resolve()
-    auto_scan = os.environ.get("QUAD_AUTO_SCAN", "0").strip() == "1"
+    raw_rows, src_label = _load_candidate_rows(workspace)
 
-    raw_rows = _load_candidate_rows(workspace) if not auto_scan else []
     filtered: list[dict[str, Any]] = []
+    rejected = 0
     for row in raw_rows:
         checked = strict_quad_row(row)
         if checked is not None:
             filtered.append(checked)
+        else:
+            rejected += 1
 
     out_path = workspace / "out" / "quad-data.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source": "tradingview_closed_strict",
+        "source": src_label,
+        "sa_vvm_required": False,
+        "us_vvm_required": True,
+        "rejected_count": rejected,
         "rows": filtered,
     }
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"Wrote {len(filtered)} strict Quad rows to {out_path}")
+    print(f"Wrote {len(filtered)} Quad rows (rejected={rejected}, source={src_label}) to {out_path}")
     return 0
 
 
