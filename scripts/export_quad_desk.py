@@ -122,7 +122,7 @@ def _is_sa_watch_candle(candles: list[dict[str, float]]) -> bool:
     return (
         curr["close"] > curr["open"]
         and curr["close"] > prev_c["close"]
-        and (upper_wick / rng) <= 0.30
+        and (upper_wick / rng) <= 0.35
     )
 
 
@@ -200,13 +200,21 @@ def _build_yahoo_watchlist_rows(
             pattern = _detect_pattern(candles, side)
             name = str(item.get("الاسم") or item.get("name") or sym).strip()
 
-            # تجميع قائمة مراقبة مستقلة للسعودي (قرب الانضغاط + شمعة خضراء أعلى من أمس)
             under_20_count = sum(1 for v in (s9, s14, s40, s60) if v < 20.0)
+            avg_stoch = round((s9 + s14 + s40 + s60) / 4.0, 2)
             near_coil = (
-                under_20_count >= 3
-                or (s14 <= 25.0 and s40 <= 25.0 and s60 <= 25.0)
+                under_20_count >= 2
+                or s14 <= 30.0
+                or s60 <= 30.0
             )
-            if pattern and near_coil and _is_sa_watch_candle(candles):
+            if near_coil and _is_sa_watch_candle(candles):
+                if under_20_count == 4:
+                    watch_tier = "DEEP_COIL"
+                elif under_20_count >= 3 or (s14 <= 25.0 and s40 <= 25.0 and s60 <= 25.0):
+                    watch_tier = "NEAR_COIL"
+                else:
+                    watch_tier = "EARLY_WATCH"
+
                 sa_watch_rows.append(
                     {
                         "market": "SA",
@@ -220,8 +228,10 @@ def _build_yahoo_watchlist_rows(
                         "stoch_14": s14,
                         "stoch_40": s40,
                         "stoch_60": s60,
+                        "avg_stoch": avg_stoch,
                         "under_20_count": under_20_count,
-                        "pattern": pattern,
+                        "watch_tier": watch_tier,
+                        "pattern": pattern or "NONE",
                         "candle_pattern": candle_pattern or "GREEN_HIGHER_CLOSE",
                         "source": "yahoo_closed_sa_watch",
                         "is_closed": True,
@@ -261,6 +271,9 @@ def _build_yahoo_watchlist_rows(
             row["sa_deep_coil"] = sa_deep_coil
         yahoo_rows.append(row)
 
+    sa_watch_rows.sort(
+        key=lambda r: (-int(r.get("under_20_count", 0)), float(r.get("avg_stoch", 999.0)))
+    )
     return yahoo_rows, sa_watch_rows
 
 
@@ -475,8 +488,9 @@ def main() -> int:
     watch_payload = {
         "updated_at": updated_at,
         "market": "SA",
-        "rule": "near_coil (3of4<20 or s14,40,60<=25) + green_higher_close (upper_wick<=30%)",
+        "rule": "ranked_watch: (under_20_count>=2 or s14<=30 or s60<=30) + green_higher_close (upper_wick<=35%)",
         "count": len(sa_watch_rows),
+        "top_candidates": sa_watch_rows[:5],
         "rows": sa_watch_rows,
     }
     watch_path.write_text(
