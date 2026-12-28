@@ -91,26 +91,8 @@ def _detect_pattern(candles: list[dict[str, float]], side: str) -> str:
     return "DIV" if c_now < c_prev2 else ""
 
 
-def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
-    for rel in ("out/quad-candidates.json", "quad-candidates.json", "out/quad_signals.json"):
-        rows = _load_json_rows(workspace / rel)
-        if rows:
-            return rows, f"file:{rel}"
-
-    feed_url = os.environ.get("QUAD_FEED_URL", "").strip()
-    if feed_url:
-        try:
-            req = urllib.request.Request(feed_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            rows = _extract_market_rows(data)
-            if rows:
-                return rows, "url:QUAD_FEED_URL"
-        except Exception:
-            pass
-
-    data_file = workspace / "data.json"
-    items = _load_json_rows(data_file)
+def _build_yahoo_watchlist_rows(workspace: Path) -> list[dict[str, Any]]:
+    items = _load_json_rows(workspace / "data.json")
     yahoo_rows: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
 
@@ -167,15 +149,64 @@ def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
             "stoch_40": s40,
             "stoch_60": s60,
             "pattern": pattern,
-            "source": "yahoo_closed_no_vvm_sa" if market == "SA" else "yahoo_closed_strict",
+            "source": "yahoo_closed_no_vvm_sa" if market == "SA" else "yahoo_closed_manual_vvm_us",
             "is_closed": True,
+            "vvm_color": "na",
+            "vvm_val": None,
         }
-        if market == "SA":
-            row["vvm_color"] = "na"
-            row["vvm_val"] = None
         yahoo_rows.append(row)
 
-    return yahoo_rows, "yahoo_closed_watchlist"
+    return yahoo_rows
+
+
+def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
+    merged: list[dict[str, Any]] = []
+    sources: list[str] = []
+
+    for rel in ("out/quad-candidates.json", "quad-candidates.json", "out/quad_signals.json"):
+        rows = _load_json_rows(workspace / rel)
+        if rows:
+            merged.extend(rows)
+            sources.append(f"file:{rel}")
+
+    feed_url = os.environ.get("QUAD_FEED_URL", "").strip()
+    if feed_url:
+        try:
+            req = urllib.request.Request(feed_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            rows = _extract_market_rows(data)
+            if rows:
+                merged.extend(rows)
+                sources.append("url:QUAD_FEED_URL")
+        except Exception:
+            pass
+
+    yahoo_rows = _build_yahoo_watchlist_rows(workspace)
+    if yahoo_rows:
+        merged.extend(yahoo_rows)
+        sources.append("yahoo_closed_watchlist")
+
+    # إزالة التكرار مع تفضيل الصفوف القادمة من ملفات المرشحين/الـ feed
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for row in merged:
+        market = str(row.get("market", "")).strip().upper()
+        sym = str(row.get("sym") or row.get("symbol") or row.get("الرمز") or "").strip().upper()
+        tf = str(row.get("tf", "1D")).strip().upper()
+        if not market or not sym:
+            continue
+        key = (market, sym, tf)
+        if key in seen:
+            continue
+        seen.add(key)
+        item = dict(row)
+        item["market"] = market
+        item["sym"] = sym
+        item["tf"] = tf
+        deduped.append(item)
+
+    return deduped, "+".join(sources) if sources else "none"
 
 
 def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[str, Any] | None:
@@ -222,13 +253,11 @@ def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[s
     out["stoch_40"] = s40
     out["stoch_60"] = s60
 
-    # السعودي: Quad Rotation فقط بدون اشتراط VVM
     if market == "SA":
         out["vvm_required"] = False
         out["vvm_check"] = "skipped_sa_manual_review"
         return out
 
-    # الأمريكي: مراجعة مؤقتة بدون VVM عند ضبط US_VVM_REQUIRED=0
     if not us_vvm_required:
         out["vvm_required"] = False
         out["vvm_check"] = "skipped_us_manual_review"
@@ -236,7 +265,6 @@ def strict_quad_row(row: dict[str, Any], us_vvm_required: bool = True) -> dict[s
         out.setdefault("vvm_val", None)
         return out
 
-    # الأمريكي: الإبقاء على شرط VVM الصارم (12-30)
     try:
         vvm_val = float(row.get("vvm_val"))
     except Exception:
