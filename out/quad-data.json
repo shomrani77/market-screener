@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-28T18:55:15Z",
+  "updated_at": "2026-12-28T19:02:55Z",
   "source": "file:out/quad_signals.json+yahoo_closed_watchlist",
   "quad_rule": "sa: all4<20 + green hammer/marubozu | us_buy: s9>20 & s14,s40,s60<20 | us_sell: s9<80 & s14,s40,s60>80",
   "sa_vvm_required": false,
