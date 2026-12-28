@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-28T19:44:30Z",
+  "updated_at": "2026-12-28T19:48:41Z",
   "market": "SA",
   "rule": "coil_watch: under_20_count>=3 (READY_REVERSAL if candle_ok else COIL_WATCH)",
   "count": 4,
@@ -101,6 +101,15 @@
       "watch_tier": "DEEP_COIL",
       "pattern": "NONE",
       "candle_pattern": "AWAITING_CONFIRMATION",
+      "trade_plan": {
+        "plan_type": "CONDITIONAL_TRIGGER",
+        "entry": 40.46,
+        "stop": 39.31,
+        "tp1": 42.19,
+        "tp2": 43.33,
+        "rr_tp1": 1.5,
+        "atr": 0.77
+      },
       "source": "yahoo_closed_sa_watch",
       "is_closed": true
     },
@@ -123,6 +132,15 @@
       "watch_tier": "DEEP_COIL",
       "pattern": "NONE",
       "candle_pattern": "AWAITING_CONFIRMATION",
+      "trade_plan": {
+        "plan_type": "CONDITIONAL_TRIGGER",
+        "entry": 20.02,
+        "stop": 19.58,
+        "tp1": 20.68,
+        "tp2": 21.12,
+        "rr_tp1": 1.5,
+        "atr": 0.3
+      },
       "source": "yahoo_closed_sa_watch",
       "is_closed": true
     },
@@ -145,6 +163,15 @@
       "watch_tier": "DEEP_COIL",
       "pattern": "NONE",
       "candle_pattern": "AWAITING_CONFIRMATION",
+      "trade_plan": {
+        "plan_type": "CONDITIONAL_TRIGGER",
+        "entry": 18.43,
+        "stop": 17.83,
+        "tp1": 19.33,
+        "tp2": 19.93,
+        "rr_tp1": 1.5,
+        "atr": 0.4
+      },
       "source": "yahoo_closed_sa_watch",
       "is_closed": true
     },
@@ -167,6 +194,15 @@
       "watch_tier": "NEAR_COIL",
       "pattern": "NONE",
       "candle_pattern": "AWAITING_CONFIRMATION",
+      "trade_plan": {
+        "plan_type": "CONDITIONAL_TRIGGER",
+        "entry": 59.27,
+        "stop": 58.2,
+        "tp1": 60.88,
+        "tp2": 61.95,
+        "rr_tp1": 1.5,
+        "atr": 0.71
+      },
       "source": "yahoo_closed_sa_watch",
       "is_closed": true
     }
@@ -191,6 +227,15 @@
       "watch_tier": "DEEP_COIL",
       "pattern": "NONE",
       "candle_pattern": "AWAITING_CONFIRMATION",
+      "trade_plan": {
+        "plan_type": "CONDITIONAL_TRIGGER",
+        "entry": 40.46,
+        "stop": 39.31,
+        "tp1": 42.19,
+        "tp2": 43.33,
+        "rr_tp1": 1.5,
+        "atr": 0.77
+      },
       "source": "yahoo_closed_sa_watch",
       "is_closed": true
     },
@@ -213,6 +258,15 @@
       "watch_tier": "DEEP_COIL",
       "pattern": "NONE",
       "candle_pattern": "AWAITING_CONFIRMATION",
+      "trade_plan": {
+        "plan_type": "CONDITIONAL_TRIGGER",
+        "entry": 20.02,
+        "stop": 19.58,
+        "tp1": 20.68,
+        "tp2": 21.12,
+        "rr_tp1": 1.5,
+        "atr": 0.3
+      },
       "source": "yahoo_closed_sa_watch",
       "is_closed": true
     },
@@ -235,6 +289,15 @@
       "watch_tier": "DEEP_COIL",
       "pattern": "NONE",
       "candle_pattern": "AWAITING_CONFIRMATION",
+      "trade_plan": {
+        "plan_type": "CONDITIONAL_TRIGGER",
+        "entry": 18.43,
+        "stop": 17.83,
+        "tp1": 19.33,
+        "tp2": 19.93,
+        "rr_tp1": 1.5,
+        "atr": 0.4
+      },
       "source": "yahoo_closed_sa_watch",
       "is_closed": true
     },
@@ -257,6 +320,15 @@
       "watch_tier": "NEAR_COIL",
       "pattern": "NONE",
       "candle_pattern": "AWAITING_CONFIRMATION",
+      "trade_plan": {
+        "plan_type": "CONDITIONAL_TRIGGER",
+        "entry": 59.27,
+        "stop": 58.2,
+        "tp1": 60.88,
+        "tp2": 61.95,
+        "rr_tp1": 1.5,
+        "atr": 0.71
+      },
       "source": "yahoo_closed_sa_watch",
       "is_closed": true
     }
