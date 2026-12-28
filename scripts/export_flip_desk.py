@@ -3,7 +3,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 NYSE_SYMBOLS = {
-    "PBF", "FIS", "KSS", "MRP", "BHF", "KEP", "TAP", "PBR", "ZIM", "M", "AA", "DIS", "BAC", "JPM"
+    "PBF",
+    "FIS",
+    "KSS",
+    "MRP",
+    "BHF",
+    "KEP",
+    "TAP",
+    "PBR",
+    "ZIM",
+    "M",
+    "AA",
+    "DIS",
+    "BAC",
+    "JPM",
 }
 
 
@@ -18,7 +31,13 @@ def normalize_row(r: dict, market: str) -> dict | None:
         price = 0.0
 
     try:
-        chg = float(r.get("chg") or r.get("change") or r.get("التغير %") or r.get("التغير") or 0)
+        chg = float(
+            r.get("chg")
+            or r.get("change")
+            or r.get("التغير %")
+            or r.get("التغير")
+            or 0
+        )
     except (TypeError, ValueError):
         chg = 0.0
 
@@ -28,7 +47,9 @@ def normalize_row(r: dict, market: str) -> dict | None:
         rvol = 1.0
 
     try:
-        atr = float(r.get("atr") or r.get("ATR") or round(max(price * 0.02, 0.05), 3))
+        atr = float(
+            r.get("atr") or r.get("ATR") or round(max(price * 0.02, 0.05), 3)
+        )
     except (TypeError, ValueError):
         atr = 0.10
 
@@ -57,10 +78,12 @@ def normalize_row(r: dict, market: str) -> dict | None:
 def main() -> None:
     src_path = Path("data.json")
     symbols: list[dict] = []
+    sa_rows: list[dict] = []
 
     if src_path.exists():
         raw = json.loads(src_path.read_text(encoding="utf-8"))
-        # الأمريكي والكريبتو فقط لصفحة الفليب اليومية
+
+        # 1) الأمريكي والكريبتو فقط لصفحة flip-desk
         for market in ("us", "crypto"):
             section = raw.get(market)
             if isinstance(section, dict) and isinstance(section.get("rows"), list):
@@ -75,17 +98,34 @@ def main() -> None:
                 if item:
                     symbols.append(item)
 
+        # 2) السوق السعودي (تاسي) لصفحة sa.html المستقلة
+        sa_section = raw.get("sa")
+        if isinstance(sa_section, dict) and isinstance(sa_section.get("rows"), list):
+            sa_rows = sa_section["rows"]
+
     symbols = symbols[:25]
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    out_dir = Path("out")
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     payload = {
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": now_iso,
         "source": "market-screener",
         "symbols": symbols,
     }
-    out_path = Path("out/data.json")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(
+    (out_dir / "data.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    sa_payload = {
+        "updated_at": now_iso,
+        "source": "market-screener",
+        "rows": sa_rows,
+    }
+    (out_dir / "sa-data.json").write_text(
+        json.dumps(sa_payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
