@@ -24,6 +24,7 @@ jobs:
         env:
           US_VVM_REQUIRED: "0"
         run: |
+          python scripts/export_flip_desk.py || true
           python scripts/export_quad_desk.py
 
       - name: Push feeds to flip-desk and notify Telegram
@@ -32,9 +33,41 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
+          set -e
+          REPO_DIR="/tmp/flip-desk-repo"
+          rm -rf "$REPO_DIR"
+          git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" "$REPO_DIR"
+
+          # نسخ ملفات Quad (مع الحفاظ على التوافق مع أي قراءة قديمة)
+          cp out/quad-data.json "$REPO_DIR/quad-data.json"
+          mkdir -p "$REPO_DIR/out"
+          cp out/quad-data.json "$REPO_DIR/out/quad-data.json"
+
+          # نسخ ملفات US وSA إن وُجدت من export_flip_desk.py أو out/
+          for f in data.json sa-data.json; do
+            if [ -f "out/$f" ]; then
+              cp "out/$f" "$REPO_DIR/$f"
+            elif [ -f "$f" ]; then
+              cp "$f" "$REPO_DIR/$f"
+            fi
+          done
+
+          # حفظ نسخة quad-data.json داخل market-screener أيضاً
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add out/quad-data.json
           git diff --staged --quiet || git commit -m "chore: update quad-data.json"
           git push
-          python scripts/notify_flip_desk.py
+
+          # دفع التحديثات إلى مستودع flip-desk
+          cd "$REPO_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update desk feeds"
+            git push
+          fi
+
+          cd "$GITHUB_WORKSPACE"
+          python scripts/notify_flip_desk.py "$REPO_DIR"
