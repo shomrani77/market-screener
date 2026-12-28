@@ -1,0 +1,7 @@
+{
+  "updated_at": "2026-12-28T18:41:06Z",
+  "market": "SA",
+  "rule": "near_coil (3of4<20 or s14,40,60<=25) + green_higher_close (upper_wick<=30%)",
+  "count": 0,
+  "rows": []
+}
