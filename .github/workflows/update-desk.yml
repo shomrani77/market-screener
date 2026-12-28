@@ -3,9 +3,7 @@ name: Update Flip Desk Data
 on:
   workflow_dispatch:
   schedule:
-    # جلسة تاسي (تقريباً 06:30 - 12:30 UTC، الأحد إلى الخميس)
     - cron: "*/30 6-12 * * 0-4"
-    # جلسة السوق الأمريكي (تقريباً 14:30 - 21:30 UTC، الإثنين إلى الجمعة)
     - cron: "*/30 14-21 * * 1-5"
 
 permissions:
@@ -32,9 +30,11 @@ jobs:
           python scripts/export_flip_desk.py || true
           python scripts/export_quad_desk.py
 
-      - name: Push feeds to flip-desk
+      - name: Push feeds to flip-desk and notify Telegram
         env:
           FLIP_DESK_TOKEN: ${{ secrets.FLIP_DESK_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -z "$FLIP_DESK_TOKEN" ]; then
             echo "Missing FLIP_DESK_TOKEN secret"
@@ -60,3 +60,39 @@ jobs:
 
           git commit -m "chore: update desk feeds including quad-data.json"
           git push origin main
+
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+            python - <<'PY'
+import json, os, urllib.request, urllib.parse
+from pathlib import Path
+
+repo = Path("/tmp/flip-desk-repo")
+def count_rows(p):
+    if not p.exists():
+        return 0
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return len(d.get("rows") or d.get("items") or d.get("stocks") or [])
+    except Exception:
+        return 0
+
+us_n = count_rows(repo / "data.json")
+sa_n = count_rows(repo / "sa-data.json")
+quad_n = count_rows(repo / "quad-data.json")
+
+msg = (
+    "Flip Desk Updated\n"
+    f"- US Desk: {us_n} -> https://shomrani77.github.io/flip-desk/\n"
+    f"- TASI Desk: {sa_n} -> https://shomrani77.github.io/flip-desk/sa.html\n"
+    f"- Quad + VVM: {quad_n} -> https://shomrani77.github.io/flip-desk/quad.html"
+)
+
+url = f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage"
+data = urllib.parse.urlencode({
+    "chat_id": os.environ["TELEGRAM_CHAT_ID"],
+    "text": msg,
+    "disable_web_page_preview": "true",
+}).encode("utf-8")
+urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=15).read()
+PY
+          fi
