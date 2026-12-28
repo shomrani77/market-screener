@@ -62,24 +62,9 @@ jobs:
           git push origin main
 
           if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
-            count_rows() {
-              python -c 'import json,sys; p=sys.argv[1]
-try:
-  d=json.load(open(p,encoding="utf-8"))
-  arr=d.get("rows") or d.get("items") or d.get("stocks") or []
-  print(len(arr) if isinstance(arr,list) else 0)
-except Exception:
-  print(0)' "$1"
-            }
-
-            US_N=$(count_rows /tmp/flip-desk-repo/data.json)
-            SA_N=$(count_rows /tmp/flip-desk-repo/sa-data.json)
-            QUAD_N=$(count_rows /tmp/flip-desk-repo/quad-data.json)
-
-            MSG=$(printf "Flip Desk Updated\n- US Desk: %s -> https://shomrani77.github.io/flip-desk/\n- TASI Desk: %s -> https://shomrani77.github.io/flip-desk/sa.html\n- Quad + VVM: %s -> https://shomrani77.github.io/flip-desk/quad.html" "$US_N" "$SA_N" "$QUAD_N")
-
+            TEXT=$'Flip Desk Updated\n- US: https://shomrani77.github.io/flip-desk/\n- TASI: https://shomrani77.github.io/flip-desk/sa.html\n- Quad: https://shomrani77.github.io/flip-desk/quad.html'
             curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
               --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-              --data-urlencode "text=${MSG}" \
+              --data-urlencode "text=${TEXT}" \
               -d "disable_web_page_preview=true" >/dev/null || true
           fi
