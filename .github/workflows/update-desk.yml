@@ -43,7 +43,12 @@ jobs:
           mkdir -p "$REPO_DIR/out"
           cp out/quad-data.json "$REPO_DIR/out/quad-data.json"
 
-          # نسخ ملفات US وSA إن وُجدت من export_flip_desk.py أو out/
+          if [ -f "out/quad-sa-watch.json" ]; then
+            cp out/quad-sa-watch.json "$REPO_DIR/quad-sa-watch.json"
+            cp out/quad-sa-watch.json "$REPO_DIR/out/quad-sa-watch.json"
+          fi
+
+          # نسخ ملفات US و SA إن وُجدت من export_flip_desk.py أو out/
           for f in data.json sa-data.json; do
             if [ -f "out/$f" ]; then
               cp "out/$f" "$REPO_DIR/$f"
@@ -52,12 +57,17 @@ jobs:
             fi
           done
 
-          # حفظ نسخة quad-data.json داخل market-screener أيضاً
+          # حفظ نسخة quad-data.json و quad-sa-watch.json داخل market-screener أيضاً
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add out/quad-data.json
-          git diff --staged --quiet || git commit -m "chore: update quad-data.json"
-          git push
+          if [ -f "out/quad-sa-watch.json" ]; then
+            git add out/quad-sa-watch.json
+          fi
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update quad-data.json"
+            git push
+          fi
 
           # دفع التحديثات إلى مستودع flip-desk
           cd "$REPO_DIR"
