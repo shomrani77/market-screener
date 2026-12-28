@@ -2,9 +2,12 @@ name: Update Flip Desk Data
 
 on:
   schedule:
-    # 11:30 UTC ≈ 06:30 EST (قبل البريماركت/الافتتاح، الاثنين-الجمعة)
+    # 11:30 UTC = 06:30 EST (قبل البريماركت/الافتتاح، الاثنين-الجمعة)
     - cron: "30 11 * * 1-5"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   publish-data:
@@ -21,18 +24,42 @@ jobs:
       - name: Generate data.json
         run: python scripts/export_flip_desk.py
 
+      - name: Generate quad-data.json
+        run: python scripts/export_quad_desk.py
+
       - name: Push data to flip-desk
         env:
           FLIP_DESK_TOKEN: ${{ secrets.FLIP_DESK_TOKEN }}
         run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" desk_repo
-          cp out/data.json desk_repo/data.json
-          cp out/sa-data.json desk_repo/sa-data.json
-          cd desk_repo
-          if [ -n "$(git status --porcelain)" ]; then
-            git add data.json sa-data.json
-            git commit -m "chore: update pre-market and SA data"
-            git push origin main
+          set -e
+          rm -rf /tmp/flip-desk
+          git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" /tmp/flip-desk
+
+          if [ -f out/data.json ]; then
+            cp out/data.json /tmp/flip-desk/data.json
+          elif [ -f data.json ]; then
+            cp data.json /tmp/flip-desk/data.json
           fi
+
+          if [ -f out/sa-data.json ]; then
+            cp out/sa-data.json /tmp/flip-desk/sa-data.json
+          elif [ -f sa-data.json ]; then
+            cp sa-data.json /tmp/flip-desk/sa-data.json
+          fi
+
+          if [ -f out/quad-data.json ]; then
+            cp out/quad-data.json /tmp/flip-desk/quad-data.json
+          fi
+
+          cd /tmp/flip-desk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data.json sa-data.json quad-data.json 2>/dev/null || true
+
+          if git diff --staged --quiet; then
+            echo "No changes to push"
+            exit 0
+          fi
+
+          git commit -m "chore: update desk feeds including quad-data.json"
+          git push origin main
