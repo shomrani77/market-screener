@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import urllib.parse
@@ -6,35 +7,104 @@ from pathlib import Path
 from typing import Any
 
 
-def _load_json(path: Path) -> dict[str, Any]:
+def _load_json(path: Path) -> Any:
     if not path.exists():
-        return {}
+        return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return {}
+        return None
 
 
-def _count_rows(data: dict[str, Any], *keys: str) -> int:
-    for k in keys:
-        val = data.get(k)
+def _extract_rows(data: Any) -> list[dict[str, Any]]:
+    if isinstance(data, list):
+        return [r for r in data if isinstance(r, dict)]
+    if not isinstance(data, dict):
+        return []
+
+    rows: list[dict[str, Any]] = []
+    for key in ("rows", "candidates", "signals", "items", "data"):
+        val = data.get(key)
         if isinstance(val, list):
-            return len(val)
-    return 0
+            rows.extend(r for r in val if isinstance(r, dict))
+    return rows
+
+
+def _count_market_rows(data: Any, market: str) -> int:
+    target = market.strip().upper()
+    if isinstance(data, dict):
+        block = data.get(target.lower()) or data.get(target)
+        if isinstance(block, dict):
+            block_rows = _extract_rows(block)
+            if block_rows:
+                return len(block_rows)
+        specific_key = f"{target.lower()}_rows"
+        if isinstance(data.get(specific_key), list):
+            return len(data[specific_key])
+
+    rows = _extract_rows(data)
+    if not rows:
+        return 0
+
+    matched = [
+        r
+        for r in rows
+        if str(r.get("market") or r.get("exchange") or "").strip().upper()
+        in ({target, "TADAWUL"} if target == "SA" else {target})
+    ]
+    return len(matched)
+
+
+def _resolve_desk_counts(workspace: Path) -> tuple[int, int, int]:
+    candidates = [
+        workspace / "data.json",
+        workspace / "out" / "data.json",
+        Path("/tmp/flip-desk-repo") / "data.json",
+        Path("/tmp/flip-desk-repo") / "out" / "data.json",
+    ]
+
+    desk_data: Any = None
+    for p in candidates:
+        loaded = _load_json(p)
+        if loaded is not None:
+            desk_data = loaded
+            break
+
+    us_count = _count_market_rows(desk_data, "US")
+    sa_count = _count_market_rows(desk_data, "SA")
+
+    quad_data = _load_json(workspace / "out" / "quad-data.json")
+    if quad_data is None:
+        quad_data = _load_json(Path("/tmp/flip-desk-repo") / "out" / "quad-data.json")
+    quad_count = len(_extract_rows(quad_data))
+
+    def _env_override(name: str, default: int) -> int:
+        raw = os.environ.get(name, "").strip()
+        if raw == "":
+            return default
+        try:
+            return int(float(raw))
+        except Exception:
+            return default
+
+    return (
+        _env_override("US_COUNT", us_count),
+        _env_override("SA_COUNT", sa_count),
+        _env_override("QUAD_COUNT", quad_count),
+    )
 
 
 def _horse_badge(row: dict[str, Any], idx: int) -> str:
     rank_icons = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"]
-    rank = rank_icons[idx] if idx < len(rank_icons) else f"•"
+    rank = rank_icons[idx] if idx < len(rank_icons) else "•"
 
     status = str(row.get("watch_status", "")).upper()
     tier = str(row.get("watch_tier", "")).upper()
     avg = float(row.get("avg_stoch", 999.0))
     under20 = int(row.get("under_20_count", 0))
-    sym = str(row.get("sym", "")).strip()
-    name = str(row.get("name", sym)).strip()
-    price = row.get("price", "-")
+    sym = html.escape(str(row.get("sym", "")).strip())
+    name = html.escape(str(row.get("name", sym)).strip())
+    price = html.escape(str(row.get("price", "-")))
 
     if status == "READY_REVERSAL":
         icon = "🚀🚀"
@@ -45,56 +115,58 @@ def _horse_badge(row: dict[str, Any], idx: int) -> str:
     else:
         icon = "👀"
 
-    return f"{rank} {icon} *{sym}* — {name} | `{tier} {under20}/4` | avg: `{avg}` | {price}"
+    return (
+        f"{rank} {icon} <b>{sym}</b> — {name} | "
+        f"<code>{html.escape(tier)} {under20}/4</code> | "
+        f"avg: <code>{avg}</code> | {price}"
+    )
 
 
 def _build_message(workspace: Path) -> str:
-    # قراءة ملفات المخرجات الرئيسية
-    us_data = _load_json(workspace / "out" / "data.json")
-    if not us_data:
-        us_data = _load_json(workspace / "data.json")
-    quad_data = _load_json(workspace / "out" / "quad-data.json")
+    us_count, sa_count, quad_count = _resolve_desk_counts(workspace)
+
     sa_watch = _load_json(workspace / "out" / "quad-sa-watch.json")
-
-    us_count = _count_rows(us_data, "us_rows", "rows")
-    sa_count = _count_rows(us_data, "sa_rows", "rows")
-    quad_count = _count_rows(quad_data, "rows")
-
-    # في حال كان التمرير من env متاحاً يأخذ الأولوية
-    us_count = int(os.environ.get("US_COUNT", us_count) or 0)
-    sa_count = int(os.environ.get("SA_COUNT", sa_count) or 0)
-    quad_count = int(os.environ.get("QUAD_COUNT", quad_count) or 0)
+    if not isinstance(sa_watch, dict):
+        sa_watch = _load_json(Path("/tmp/flip-desk-repo") / "out" / "quad-sa-watch.json")
+    if not isinstance(sa_watch, dict):
+        sa_watch = {}
 
     watch_rows = sa_watch.get("top_candidates") or sa_watch.get("rows") or []
-    ready_count = sum(1 for r in watch_rows if r.get("watch_status") == "READY_REVERSAL")
+    if not isinstance(watch_rows, list):
+        watch_rows = []
+
+    ready_count = sum(
+        1 for r in watch_rows if isinstance(r, dict) and r.get("watch_status") == "READY_REVERSAL"
+    )
 
     lines = [
-        "⚡ *Flip Desk Updated* — الرادار جاهز!",
+        "⚡ <b>Flip Desk Updated</b> — الرادار جاهز!",
         "━━━━━━━━━━━━━━━━━━━━",
-        f"🇺🇸 US Desk: *{us_count}*",
-        f"🇸🇦 TASI Desk: *{sa_count}*",
-        f"🎯 Quad + VVM الصارم: *{quad_count}*",
+        f"🇺🇸 US Desk: <b>{us_count}</b>",
+        f"🇸🇦 TASI Desk: <b>{sa_count}</b>",
+        f"🎯 Quad + VVM الصارم: <b>{quad_count}</b>",
         "",
     ]
 
     if watch_rows:
         if ready_count > 0:
-            lines.append("🚀🚀 *خيول سعودية جاهزة (انضغاط + تأكيد شمعة):*")
+            lines.append("🚀🚀 <b>خيول سعودية جاهزة (انضغاط + تأكيد شمعة):</b>")
         else:
-            lines.append("🐎🔥 *أقوى خيول المراقبة SA (بانتظار شمعة تأكيد):*")
+            lines.append("🐎🔥 <b>أقوى خيول المراقبة SA (بانتظار شمعة تأكيد):</b>")
 
         for idx, row in enumerate(watch_rows[:5]):
-            lines.append(_horse_badge(row, idx))
+            if isinstance(row, dict):
+                lines.append(_horse_badge(row, idx))
     else:
         lines.append("💤 لا توجد خيول سعودية في منطقة الانضغاط حالياً.")
 
     lines.extend(
         [
             "━━━━━━━━━━━━━━━━━━━━",
-            "🔗 *الروابط السريعة:*",
-            "• US Desk: https://shomrani77.github.io/flip-desk/",
-            "• TASI Desk: https://shomrani77.github.io/flip-desk/sa.html",
-            "• Quad Radar: https://shomrani77.github.io/flip-desk/quad.html",
+            "🔗 <b>الروابط السريعة:</b>",
+            '• US Desk: <a href="https://shomrani77.github.io/flip-desk/">flip-desk</a>',
+            '• TASI Desk: <a href="https://shomrani77.github.io/flip-desk/sa.html">sa.html</a>',
+            '• Quad Radar: <a href="https://shomrani77.github.io/flip-desk/quad.html">quad.html</a>',
         ]
     )
     return "\n".join(lines)
@@ -106,7 +178,7 @@ def _send_telegram(token: str, chat_id: str, text: str) -> None:
         {
             "chat_id": chat_id,
             "text": text,
-            "parse_mode": "Markdown",
+            "parse_mode": "HTML",
             "disable_web_page_preview": "true",
         }
     ).encode("utf-8")
