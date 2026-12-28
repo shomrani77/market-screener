@@ -6,6 +6,29 @@ from pathlib import Path
 from typing import Any
 
 
+def _extract_market_rows(data: Any) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    if isinstance(data, list):
+        return [r for r in data if isinstance(r, dict)]
+    if not isinstance(data, dict):
+        return rows
+
+    for key in ("rows", "candidates", "signals", "items", "data"):
+        val = data.get(key)
+        if isinstance(val, list):
+            rows.extend(r for r in val if isinstance(r, dict))
+
+    for mkt in ("sa", "us"):
+        block = data.get(mkt)
+        if isinstance(block, dict) and isinstance(block.get("rows"), list):
+            for r in block["rows"]:
+                if isinstance(r, dict):
+                    item = dict(r)
+                    item.setdefault("market", mkt.upper())
+                    rows.append(item)
+    return rows
+
+
 def _load_json_rows(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
@@ -13,15 +36,7 @@ def _load_json_rows(path: Path) -> list[dict[str, Any]]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return []
-
-    if isinstance(data, list):
-        return [r for r in data if isinstance(r, dict)]
-    if isinstance(data, dict):
-        for key in ("rows", "candidates", "signals", "items", "data"):
-            val = data.get(key)
-            if isinstance(val, list):
-                return [r for r in val if isinstance(r, dict)]
-    return []
+    return _extract_market_rows(data)
 
 
 def _fetch_yahoo_closed_candles(symbol: str, range_str: str = "6mo", interval: str = "1d") -> list[dict[str, float]]:
@@ -88,12 +103,7 @@ def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
             req = urllib.request.Request(feed_url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=20) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, list):
-                rows = [r for r in data if isinstance(r, dict)]
-            elif isinstance(data, dict) and isinstance(data.get("rows"), list):
-                rows = [r for r in data["rows"] if isinstance(r, dict)]
-            else:
-                rows = []
+            rows = _extract_market_rows(data)
             if rows:
                 return rows, "url:QUAD_FEED_URL"
         except Exception:
@@ -105,12 +115,22 @@ def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
     seen_keys: set[tuple[str, str]] = set()
 
     for item in items:
-        sym = str(item.get("sym") or item.get("symbol") or "").strip().upper()
+        sym = str(
+            item.get("sym")
+            or item.get("symbol")
+            or item.get("الرمز")
+            or ""
+        ).strip().upper()
         if not sym:
             continue
-        market = str(item.get("market") or ("SA" if sym.endswith(".SR") or sym.isdigit() else "US")).strip().upper()
+
+        market = str(
+            item.get("market")
+            or ("SA" if sym.endswith(".SR") or sym.isdigit() else "US")
+        ).strip().upper()
         if market not in {"SA", "US"}:
             continue
+
         key = (market, sym)
         if key in seen_keys:
             continue
@@ -133,10 +153,12 @@ def _load_candidate_rows(workspace: Path) -> tuple[list[dict[str, Any]], str]:
         if not pattern:
             continue
 
+        name = str(item.get("الاسم") or item.get("name") or sym).strip()
         row: dict[str, Any] = {
             "market": market,
             "side": side,
             "sym": sym,
+            "name": name,
             "tv": f"TADAWUL:{sym}" if market == "SA" else sym,
             "tf": "1D",
             "price": round(candles[-1]["close"], 2),
