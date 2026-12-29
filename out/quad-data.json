@@ -1,54 +1,11 @@
 {
-  "updated_at": "2026-12-29T14:29:42Z",
+  "updated_at": "2026-12-29T14:53:05Z",
   "source": "file:out/quad_signals.json+yahoo_closed_watchlist",
   "quad_rule": "sa: all4<20 + green hammer/marubozu | us_buy: s9>20 & s14,s40,s60<20 | us_sell: s9<80 & s14,s40,s60>80",
   "sa_vvm_required": false,
   "sa_deep_coil": true,
   "sa_strict_candle": true,
   "us_vvm_required": false,
-  "rejected_count": 4,
-  "rows": [
-    {
-      "market": "US",
-      "side": "buy",
-      "sym": "TAP",
-      "name": "Molson Coors Beverage Company",
-      "tv": "TAP",
-      "tf": "1D",
-      "price": 36.72,
-      "stoch_9": 27.92,
-      "stoch_14": 18.46,
-      "stoch_40": 9.5,
-      "stoch_60": 9.5,
-      "pattern": "HL",
-      "source": "yahoo_closed_quad_core",
-      "is_closed": true,
-      "vvm_color": "na",
-      "vvm_val": null,
-      "quad_rule": "s9_gt_20_others_lt_20",
-      "vvm_required": false,
-      "vvm_check": "skipped_us_manual_review"
-    },
-    {
-      "market": "US",
-      "side": "sell",
-      "sym": "ZIM",
-      "name": "ZIM Integrated Shipping Services Ltd.",
-      "tv": "ZIM",
-      "tf": "1D",
-      "price": 33.33,
-      "stoch_9": 77.83,
-      "stoch_14": 83.14,
-      "stoch_40": 92.52,
-      "stoch_60": 92.52,
-      "pattern": "DIV",
-      "source": "yahoo_closed_quad_core",
-      "is_closed": true,
-      "vvm_color": "na",
-      "vvm_val": null,
-      "quad_rule": "s9_lt_80_others_gt_80",
-      "vvm_required": false,
-      "vvm_check": "skipped_us_manual_review"
-    }
-  ]
+  "rejected_count": 6,
+  "rows": []
 }
