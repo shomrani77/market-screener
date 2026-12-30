@@ -2,6 +2,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -10,7 +11,8 @@ DEFAULT_SYMBOLS = [
 ]
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) FlipDesk/1.0"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "application/json,text/plain,*/*",
 }
 
 
@@ -20,64 +22,120 @@ def fetch_json(url: str, timeout: int = 12):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def fetch_yahoo_premarket(symbols: list[str]) -> list[dict]:
+def build_runner_row(sym: str, last_price, prev_close, pm_price, pm_vol, avg_vol, is_pm: bool):
+    gap_pct = None
+    if prev_close and last_price is not None:
+        gap_pct = ((float(last_price) - float(prev_close)) / float(prev_close)) * 100.0
+
+    rvol = (float(pm_vol) / float(avg_vol)) if (pm_vol and avg_vol) else None
+
+    state = "PM_GAP" if is_pm else "REGULAR"
+    if gap_pct is not None and gap_pct >= 5:
+        status = "PM_RUNNER"
+    elif gap_pct is not None and gap_pct > 0:
+        status = state
+    else:
+        status = "FLAT_OR_RED"
+
+    return {
+        "symbol": sym,
+        "price": round(float(last_price), 2) if last_price is not None else None,
+        "gap_pct": round(float(gap_pct), 2) if gap_pct is not None else None,
+        "premarket_volume": int(pm_vol) if pm_vol is not None else None,
+        "rvol": round(float(rvol), 2) if rvol is not None else None,
+        "status": status,
+    }
+
+
+def fetch_yahoo_v7_quote(symbols: list[str]) -> list[dict]:
     joined = quote(",".join(symbols))
     url = f"https://query1.finance.yahoo.com/v7/finance/quote?symbols={joined}"
     data = fetch_json(url)
     quotes = data.get("quoteResponse", {}).get("result", [])
+    if not quotes:
+        raise RuntimeError("Empty v7 quote response")
 
     runners = []
     for q in quotes:
         sym = q.get("symbol")
         if not sym:
             continue
-
         prev_close = q.get("regularMarketPreviousClose") or q.get("chartPreviousClose")
         pm_price = q.get("preMarketPrice")
         last_price = pm_price if pm_price is not None else q.get("regularMarketPrice")
-
         gap_pct = q.get("preMarketChangePercent")
-        if gap_pct is None and prev_close and last_price:
-            gap_pct = ((last_price - prev_close) / prev_close) * 100.0
-
         pm_vol = q.get("preMarketVolume")
         avg_vol = q.get("averageDailyVolume3Month") or q.get("averageDailyVolume10Day")
-        rvol = (pm_vol / avg_vol) if (pm_vol and avg_vol) else None
 
-        state = "PM_GAP" if pm_price is not None else "REGULAR"
-        if gap_pct is not None and gap_pct >= 5:
-            status = "PM_RUNNER"
-        elif gap_pct is not None and gap_pct > 0:
-            status = state
-        else:
-            status = "FLAT_OR_RED"
-
-        runners.append({
-            "symbol": sym,
-            "price": round(float(last_price), 2) if last_price is not None else None,
-            "gap_pct": round(float(gap_pct), 2) if gap_pct is not None else None,
-            "premarket_volume": int(pm_vol) if pm_vol is not None else None,
-            "rvol": round(float(rvol), 2) if rvol is not None else None,
-            "status": status,
-        })
+        row = build_runner_row(
+            sym=sym,
+            last_price=last_price,
+            prev_close=prev_close,
+            pm_price=pm_price,
+            pm_vol=pm_vol,
+            avg_vol=avg_vol,
+            is_pm=pm_price is not None,
+        )
+        if gap_pct is not None:
+            row["gap_pct"] = round(float(gap_pct), 2)
+        runners.append(row)
 
     runners.sort(key=lambda x: x["gap_pct"] if x["gap_pct"] is not None else -999, reverse=True)
     return runners
 
 
-def fallback_from_queues(queues_path: Path) -> list[dict]:
-    if not queues_path.exists():
-        return []
-    data = json.loads(queues_path.read_text(encoding="utf-8"))
+def fetch_yahoo_v8_chart(symbols: list[str]) -> list[dict]:
+    runners = []
+    for sym in symbols:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym)}?range=1d&interval=5m&includePrePost=true"
+        try:
+            data = fetch_json(url, timeout=10)
+            result = (data.get("chart", {}).get("result") or [None])[0]
+            if not result:
+                continue
+            meta = result.get("meta", {})
+            prev_close = meta.get("chartPreviousClose") or meta.get("previousClose")
+            last_price = meta.get("regularMarketPrice")
+            closes = result.get("indicators", {}).get("quote", [{}])[0].get("close") or []
+            valid_closes = [c for c in closes if isinstance(c, (int, float))]
+            if valid_closes:
+                last_price = valid_closes[-1]
+
+            runners.append(build_runner_row(
+                sym=sym,
+                last_price=last_price,
+                prev_close=prev_close,
+                pm_price=None,
+                pm_vol=meta.get("regularMarketVolume"),
+                avg_vol=None,
+                is_pm=False,
+            ))
+        except Exception as exc:
+            print(f"[WARN] v8 chart failed for {sym}: {exc}")
+
+    runners.sort(key=lambda x: x["gap_pct"] if x["gap_pct"] is not None else -999, reverse=True)
+    return runners
+
+
+def fallback_from_queues(paths: list[Path]) -> list[dict]:
     pool = []
-    for key in ("us_premarket", "cci_queue", "open_breakout_queue"):
-        items = data.get(key)
-        if isinstance(items, list):
-            pool.extend(items)
+    for p in paths:
+        if not p.exists():
+            continue
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for key in ("us_premarket", "cci_queue", "open_breakout_queue", "runners"):
+            items = data.get(key)
+            if isinstance(items, list):
+                pool.extend(items)
 
     seen = set()
     out = []
     for row in pool:
+        if not isinstance(row, dict):
+            continue
         market = str(row.get("market") or row.get("exchange") or "US").upper()
         if market in ("SA", "TADAWUL", "KSA"):
             continue
@@ -133,11 +191,22 @@ def main() -> None:
     env_syms = os.getenv("US_PM_SYMBOLS", "").strip()
     symbols = [s.strip().upper() for s in env_syms.split(",") if s.strip()] or DEFAULT_SYMBOLS
 
+    runners = []
     source = "yahoo_quote_premarket"
+
     try:
-        runners = fetch_yahoo_premarket(symbols)
-    except Exception:
-        runners = fallback_from_queues(Path("scanner-queues.json"))
+        runners = fetch_yahoo_v7_quote(symbols)
+    except (HTTPError, URLError, Exception) as exc:
+        print(f"[INFO] v7 quote unavailable: {exc}")
+        runners = fetch_yahoo_v8_chart(symbols)
+        source = "yahoo_v8_chart_prepost"
+
+    if not runners:
+        runners = fallback_from_queues([
+            Path("out/scanner-queues.json"),
+            Path("scanner-queues.json"),
+            Path("out/data.json"),
+        ])
         source = "fallback:scanner-queues.json"
 
     payload = {
@@ -150,6 +219,7 @@ def main() -> None:
     out_path = Path(os.getenv("US_PM_OUT", "us-premarket.json"))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[INFO] Wrote {out_path} with source={source}, count={len(runners)}")
 
     if os.getenv("SEND_TELEGRAM", "0") == "1":
         send_telegram_summary(payload)
