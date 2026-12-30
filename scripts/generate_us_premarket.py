@@ -30,7 +30,9 @@ def build_runner_row(sym: str, last_price, prev_close, pm_price, pm_vol, avg_vol
     rvol = (float(pm_vol) / float(avg_vol)) if (pm_vol and avg_vol) else None
 
     state = "PM_GAP" if is_pm else "REGULAR"
-    if gap_pct is not None and gap_pct >= 5:
+    if pm_vol is not None and float(pm_vol) < 100000:
+        status = "LOW_VOL"
+    elif gap_pct is not None and gap_pct >= 5:
         status = "PM_RUNNER"
     elif gap_pct is not None and gap_pct > 0:
         status = state
