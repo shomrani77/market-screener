@@ -32,11 +32,13 @@ jobs:
           test -f scanner-queues.json
 
       - name: Push scanner-queues.json to flip-desk
-        if: env.HAS_FLIP_TOKEN == 'true'
         env:
-          HAS_FLIP_TOKEN: ${{ secrets.FLIP_DESK_TOKEN != '' }}
           FLIP_DESK_TOKEN: ${{ secrets.FLIP_DESK_TOKEN }}
         run: |
+          if [ -z "$FLIP_DESK_TOKEN" ]; then
+            echo "FLIP_DESK_TOKEN is empty"
+            exit 1
+          fi
           rm -rf /tmp/flip-desk
           git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" /tmp/flip-desk
           cp scanner-queues.json /tmp/flip-desk/scanner-queues.json
