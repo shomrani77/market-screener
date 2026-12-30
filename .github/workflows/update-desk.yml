@@ -28,6 +28,11 @@ jobs:
           pip install -q yfinance
           rm -rf /tmp/flip-desk-src
           git clone --depth 1 https://github.com/shomrani77/flip-desk.git /tmp/flip-desk-src
+          for f in quad-sa-watch.json quad-data.json sa-data.json; do
+            if [ ! -f "$f" ] && [ -f "out/$f" ]; then cp "out/$f" "./$f"; fi
+            if [ ! -f "$f" ] && [ -f "/tmp/flip-desk-src/$f" ]; then cp "/tmp/flip-desk-src/$f" "./$f"; fi
+          done
+          ls -la quad-sa-watch.json quad-data.json sa-data.json out 2>/dev/null || true
           python /tmp/flip-desk-src/scripts/build_scanner_queues.py
           test -f scanner-queues.json
           ls -lh scanner-queues.json
