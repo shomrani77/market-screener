@@ -26,7 +26,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -q yfinance
-          python scripts/build_scanner_queues.py
+          rm -rf /tmp/flip-desk-src
+          git clone --depth 1 https://github.com/shomrani77/flip-desk.git /tmp/flip-desk-src
+          python /tmp/flip-desk-src/scripts/build_scanner_queues.py
           test -f scanner-queues.json
 
       - name: Push scanner-queues.json to flip-desk
