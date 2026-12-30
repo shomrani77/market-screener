@@ -1,15 +1,15 @@
-name: Update Flip Desk Data
+name: Update Scanner Queues & Flip Desk
 
 on:
-  workflow_dispatch:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  update-desk:
+  build-and-push:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout market-screener
@@ -20,64 +20,31 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Export desk feeds
+      - name: Install dependencies & build scanner-queues.json
         env:
-          US_VVM_REQUIRED: "0"
+          ENABLE_YF_QUEUES: "1"
         run: |
-          python scripts/export_flip_desk.py || true
-          python scripts/export_quad_desk.py
+          python -m pip install --upgrade pip
+          pip install -q yfinance
+          python scripts/build_scanner_queues.py
+          test -f scanner-queues.json
 
-      - name: Push feeds to flip-desk and notify Telegram
+      - name: Push scanner-queues.json to flip-desk
+        if: env.HAS_FLIP_TOKEN == 'true'
         env:
+          HAS_FLIP_TOKEN: ${{ secrets.FLIP_DESK_TOKEN != '' }}
           FLIP_DESK_TOKEN: ${{ secrets.FLIP_DESK_TOKEN }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          set -e
-          REPO_DIR="/tmp/flip-desk-repo"
-          rm -rf "$REPO_DIR"
-          git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" "$REPO_DIR"
-
-          # نسخ ملفات Quad (مع الحفاظ على التوافق مع أي قراءة قديمة)
-          cp out/quad-data.json "$REPO_DIR/quad-data.json"
-          mkdir -p "$REPO_DIR/out"
-          cp out/quad-data.json "$REPO_DIR/out/quad-data.json"
-
-          if [ -f "out/quad-sa-watch.json" ]; then
-            cp out/quad-sa-watch.json "$REPO_DIR/quad-sa-watch.json"
-            cp out/quad-sa-watch.json "$REPO_DIR/out/quad-sa-watch.json"
-          fi
-
-          # نسخ ملفات US و SA إن وُجدت من export_flip_desk.py أو out/
-          for f in data.json sa-data.json; do
-            if [ -f "out/$f" ]; then
-              cp "out/$f" "$REPO_DIR/$f"
-            elif [ -f "$f" ]; then
-              cp "$f" "$REPO_DIR/$f"
-            fi
-          done
-
-          # حفظ نسخة quad-data.json و quad-sa-watch.json داخل market-screener أيضاً
+          rm -rf /tmp/flip-desk
+          git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" /tmp/flip-desk
+          cp scanner-queues.json /tmp/flip-desk/scanner-queues.json
+          cd /tmp/flip-desk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add out/quad-data.json
-          if [ -f "out/quad-sa-watch.json" ]; then
-            git add out/quad-sa-watch.json
+          if ! git diff --quiet -- scanner-queues.json || [ ! -f scanner-queues.json ]; then
+            git add scanner-queues.json
+            git commit -m "chore: update scanner-queues.json"
+            git push origin main
+          else
+            echo "No changes in scanner-queues.json"
           fi
-          if ! git diff --staged --quiet; then
-            git commit -m "chore: update quad-data.json"
-            git push
-          fi
-
-          # دفع التحديثات إلى مستودع flip-desk
-          cd "$REPO_DIR"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if ! git diff --staged --quiet; then
-            git commit -m "chore: update desk feeds"
-            git push
-          fi
-
-          cd "$GITHUB_WORKSPACE"
-          python scripts/notify_flip_desk.py "$REPO_DIR"
