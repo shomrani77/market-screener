@@ -160,10 +160,12 @@ def send_telegram_summary(payload: dict) -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
+        print("[WARN] Telegram skipped: missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID")
         return
 
-    top = [r for r in payload["runners"] if (r.get("gap_pct") or 0) > 0][:5]
+    top = [r for r in payload.get("runners", []) if (r.get("gap_pct") or 0) > 0][:5]
     if not top:
+        print("[INFO] Telegram skipped: no positive gap runners")
         return
 
     lines = ["<b>US Pre-Market Runners</b>"]
@@ -185,8 +187,14 @@ def send_telegram_summary(payload: dict) -> None:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urlopen(req, timeout=10):
-        pass
+    try:
+        with urlopen(req, timeout=10) as resp:
+            print(f"[INFO] Telegram sent: HTTP {resp.status}")
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        print(f"[ERROR] Telegram HTTP {exc.code}: {detail}")
+    except Exception as exc:
+        print(f"[ERROR] Telegram failed: {exc}")
 
 
 def main() -> None:
