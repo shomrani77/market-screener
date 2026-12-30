@@ -25,37 +25,40 @@ jobs:
           ENABLE_YF_QUEUES: "1"
         run: |
           python -m pip install --upgrade pip
-          pip install -q yfinance
-          rm -rf /tmp/flip-desk-src
-          git clone --depth 1 https://github.com/shomrani77/flip-desk.git /tmp/flip-desk-src
-          for f in quad-sa-watch.json quad-data.json sa-data.json; do
-            if [ ! -f "$f" ] && [ -f "out/$f" ]; then cp "out/$f" "./$f"; fi
-            if [ ! -f "$f" ] && [ -f "/tmp/flip-desk-src/$f" ]; then cp "/tmp/flip-desk-src/$f" "./$f"; fi
-          done
-          ls -la quad-sa-watch.json quad-data.json sa-data.json out 2>/dev/null || true
-          python /tmp/flip-desk-src/scripts/build_scanner_queues.py
-          test -f scanner-queues.json
-          ls -lh scanner-queues.json
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f scripts/build.py ]; then python scripts/build.py; elif [ -f build.py ]; then python build.py; fi
 
-      - name: Push scanner-queues.json to flip-desk
+      - name: Generate US Pre-Market JSON
         env:
-          FLIP_DESK_TOKEN: ${{ secrets.FLIP_DESK_TOKEN }}
+          US_PM_SYMBOLS: "NVDA,TSLA,AAPL,MSFT,AMD,META,AMZN,PLTR,COIN,SMCI"
+          US_PM_OUT: "out/us-premarket.json"
+          TELEGRAM_BOT_TOKEN: "${{ secrets.TELEGRAM_BOT_TOKEN }}"
+          TELEGRAM_CHAT_ID: "${{ secrets.TELEGRAM_CHAT_ID }}"
+          SEND_TELEGRAM: "1"
+        run: python scripts/generate_us_premarket.py
+
+      - name: Push scanner-queues.json & us-premarket.json to flip-desk
+        env:
+          FLIP_DESK_TOKEN: "${{ secrets.FLIP_DESK_TOKEN }}"
         run: |
           if [ -z "$FLIP_DESK_TOKEN" ]; then
             echo "FLIP_DESK_TOKEN is empty"
             exit 1
           fi
-          ls -lh scanner-queues.json
           rm -rf /tmp/flip-desk
-          git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" /tmp/flip-desk
+          git clone --depth 1 https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git /tmp/flip-desk
           cp scanner-queues.json /tmp/flip-desk/scanner-queues.json
+          if [ -f "out/us-premarket.json" ]; then
+            cp out/us-premarket.json /tmp/flip-desk/us-premarket.json
+          fi
           cd /tmp/flip-desk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git status --short
           git add -f scanner-queues.json
+          if [ -f us-premarket.json ]; then git add -f us-premarket.json; fi
           if ! git diff --cached --quiet; then
-            git commit -m "chore: update scanner-queues.json"
+            git commit -m "chore: update scanner queues and us-premarket.json"
             git push origin main
           else
             echo "Nothing staged to commit"
