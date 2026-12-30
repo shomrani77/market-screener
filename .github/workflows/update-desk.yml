@@ -30,6 +30,7 @@ jobs:
           git clone --depth 1 https://github.com/shomrani77/flip-desk.git /tmp/flip-desk-src
           python /tmp/flip-desk-src/scripts/build_scanner_queues.py
           test -f scanner-queues.json
+          ls -lh scanner-queues.json
 
       - name: Push scanner-queues.json to flip-desk
         env:
@@ -39,16 +40,18 @@ jobs:
             echo "FLIP_DESK_TOKEN is empty"
             exit 1
           fi
+          ls -lh scanner-queues.json
           rm -rf /tmp/flip-desk
           git clone "https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git" /tmp/flip-desk
           cp scanner-queues.json /tmp/flip-desk/scanner-queues.json
           cd /tmp/flip-desk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet -- scanner-queues.json || [ ! -f scanner-queues.json ]; then
-            git add scanner-queues.json
+          git status --short
+          git add -f scanner-queues.json
+          if ! git diff --cached --quiet; then
             git commit -m "chore: update scanner-queues.json"
             git push origin main
           else
-            echo "No changes in scanner-queues.json"
+            echo "Nothing staged to commit"
           fi
