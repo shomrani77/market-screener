@@ -16,6 +16,16 @@ HEADERS = {
 }
 
 
+def _to_float(val):
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+        return num if num == num else None
+    except (TypeError, ValueError):
+        return None
+
+
 def fetch_json(url: str, timeout: int = 12):
     req = Request(url, headers=HEADERS)
     with urlopen(req, timeout=timeout) as resp:
@@ -23,14 +33,19 @@ def fetch_json(url: str, timeout: int = 12):
 
 
 def build_runner_row(sym: str, last_price, prev_close, pm_price, pm_vol, avg_vol, is_pm: bool):
-    gap_pct = None
-    if prev_close and last_price is not None:
-        gap_pct = ((float(last_price) - float(prev_close)) / float(prev_close)) * 100.0
+    last_f = _to_float(last_price)
+    prev_f = _to_float(prev_close)
+    pm_vol_f = _to_float(pm_vol)
+    avg_vol_f = _to_float(avg_vol)
 
-    rvol = (float(pm_vol) / float(avg_vol)) if (pm_vol and avg_vol) else None
+    gap_pct = None
+    if prev_f and last_f is not None:
+        gap_pct = ((last_f - prev_f) / prev_f) * 100.0
+
+    rvol = (pm_vol_f / avg_vol_f) if (pm_vol_f and avg_vol_f and avg_vol_f > 0) else None
 
     state = "PM_GAP" if is_pm else "REGULAR"
-    if pm_vol is not None and float(pm_vol) < 100000:
+    if pm_vol_f is not None and pm_vol_f < 100000:
         status = "LOW_VOL"
     elif gap_pct is not None and gap_pct >= 5:
         status = "PM_RUNNER"
@@ -41,10 +56,10 @@ def build_runner_row(sym: str, last_price, prev_close, pm_price, pm_vol, avg_vol
 
     return {
         "symbol": sym,
-        "price": round(float(last_price), 2) if last_price is not None else None,
-        "gap_pct": round(float(gap_pct), 2) if gap_pct is not None else None,
-        "premarket_volume": int(pm_vol) if pm_vol is not None else None,
-        "rvol": round(float(rvol), 2) if rvol is not None else None,
+        "price": round(last_f, 2) if last_f is not None else None,
+        "gap_pct": round(gap_pct, 2) if gap_pct is not None else None,
+        "premarket_volume": int(pm_vol_f) if pm_vol_f is not None else None,
+        "rvol": round(rvol, 2) if rvol is not None else None,
         "status": status,
     }
 
@@ -65,8 +80,8 @@ def fetch_yahoo_v7_quote(symbols: list[str]) -> list[dict]:
         prev_close = q.get("regularMarketPreviousClose") or q.get("chartPreviousClose")
         pm_price = q.get("preMarketPrice")
         last_price = pm_price if pm_price is not None else q.get("regularMarketPrice")
-        gap_pct = q.get("preMarketChangePercent")
-        pm_vol = q.get("preMarketVolume")
+        gap_pct = _to_float(q.get("preMarketChangePercent"))
+        pm_vol = q.get("preMarketVolume") if q.get("preMarketVolume") is not None else q.get("regularMarketVolume")
         avg_vol = q.get("averageDailyVolume3Month") or q.get("averageDailyVolume10Day")
 
         row = build_runner_row(
@@ -79,7 +94,7 @@ def fetch_yahoo_v7_quote(symbols: list[str]) -> list[dict]:
             is_pm=pm_price is not None,
         )
         if gap_pct is not None:
-            row["gap_pct"] = round(float(gap_pct), 2)
+            row["gap_pct"] = round(gap_pct, 2)
         runners.append(row)
 
     runners.sort(key=lambda x: x["gap_pct"] if x["gap_pct"] is not None else -999, reverse=True)
@@ -98,17 +113,23 @@ def fetch_yahoo_v8_chart(symbols: list[str]) -> list[dict]:
             meta = result.get("meta", {})
             prev_close = meta.get("chartPreviousClose") or meta.get("previousClose")
             last_price = meta.get("regularMarketPrice")
-            closes = result.get("indicators", {}).get("quote", [{}])[0].get("close") or []
+            quote_block = (result.get("indicators", {}).get("quote") or [{}])[0]
+            closes = quote_block.get("close") or []
+            vols = quote_block.get("volume") or []
+
             valid_closes = [c for c in closes if isinstance(c, (int, float))]
             if valid_closes:
                 last_price = valid_closes[-1]
+
+            vol_sum = sum(v for v in vols if isinstance(v, (int, float)))
+            pm_vol = meta.get("regularMarketVolume") or (vol_sum if vol_sum > 0 else None)
 
             runners.append(build_runner_row(
                 sym=sym,
                 last_price=last_price,
                 prev_close=prev_close,
                 pm_price=None,
-                pm_vol=meta.get("regularMarketVolume"),
+                pm_vol=pm_vol,
                 avg_vol=None,
                 is_pm=False,
             ))
@@ -141,16 +162,21 @@ def fallback_from_queues(paths: list[Path]) -> list[dict]:
         market = str(row.get("market") or row.get("exchange") or "US").upper()
         if market in ("SA", "TADAWUL", "KSA"):
             continue
-        sym = str(row.get("symbol") or row.get("sym") or "").strip()
+        sym = str(row.get("symbol") or row.get("sym") or "").strip().upper()
         if not sym or sym in seen:
             continue
         seen.add(sym)
+        raw_vol = row.get("premarket_volume") if row.get("premarket_volume") is not None else row.get("volume")
+        vol_f = _to_float(raw_vol)
+        gap_f = _to_float(row.get("gap_pct") if row.get("gap_pct") is not None else row.get("change_pct"))
+        price_f = _to_float(row.get("price") if row.get("price") is not None else row.get("close"))
+        rvol_f = _to_float(row.get("rvol"))
         out.append({
             "symbol": sym,
-            "price": row.get("price") or row.get("close"),
-            "gap_pct": row.get("gap_pct") or row.get("change_pct"),
-            "premarket_volume": row.get("premarket_volume") or row.get("volume"),
-            "rvol": row.get("rvol"),
+            "price": round(price_f, 2) if price_f is not None else None,
+            "gap_pct": round(gap_f, 2) if gap_f is not None else None,
+            "premarket_volume": int(vol_f) if vol_f is not None else None,
+            "rvol": round(rvol_f, 2) if rvol_f is not None else None,
             "status": "QUEUE_FALLBACK",
         })
     return out
@@ -163,15 +189,15 @@ def send_telegram_summary(payload: dict) -> None:
         print("[WARN] Telegram skipped: missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID")
         return
 
-    top = [r for r in payload.get("runners", []) if (r.get("gap_pct") or 0) > 0][:5]
+    top = [r for r in payload.get("runners", []) if (_to_float(r.get("gap_pct")) or 0) > 0][:5]
     if not top:
         print("[INFO] Telegram skipped: no positive gap runners")
         return
 
     lines = ["<b>US Pre-Market Runners</b>"]
     for r in top:
-        gap = r.get("gap_pct")
-        gap_str = f"{gap:+.2f}%" if isinstance(gap, (int, float)) else "—"
+        gap = _to_float(r.get("gap_pct"))
+        gap_str = f"{gap:+.2f}%" if gap is not None else "—"
         lines.append(f"• <b>{r['symbol']}</b>: ${r.get('price') or '—'} ({gap_str})")
 
     body = json.dumps({
