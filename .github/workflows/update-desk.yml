@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: update-desk-${{ github.ref }}
@@ -66,14 +66,20 @@ jobs:
           if [ -f "out/us-premarket.json" ]; then
             cp out/us-premarket.json /tmp/flip-desk/us-premarket.json
           fi
+          if [ -f "out/quad-data.json" ]; then
+            cp out/quad-data.json /tmp/flip-desk/quad-data.json
+          elif [ -f "quad-data.json" ]; then
+            cp quad-data.json /tmp/flip-desk/quad-data.json
+          fi
           cd /tmp/flip-desk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git status --short
           if [ -f scanner-queues.json ]; then git add -f scanner-queues.json; fi
           if [ -f us-premarket.json ]; then git add -f us-premarket.json; fi
+          if [ -f quad-data.json ]; then git add -f quad-data.json; fi
           if ! git diff --cached --quiet; then
-            git commit -m "chore: update scanner queues and us-premarket.json"
+            git commit -m "chore: update scanner queues, quad data, and us-premarket.json"
             git push origin main
           else
             echo "Nothing staged to commit"
