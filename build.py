@@ -1,6 +1,10 @@
 import json, datetime, pathlib
 import yfinance as yf
-from alphasift import screen
+
+try:
+    from alphasift import screen
+except ImportError:
+    screen = None
 
 TOP = 15
 SA = ["2222.SR","1120.SR","1180.SR","2010.SR","7010.SR","1211.SR","2082.SR",
@@ -31,6 +35,8 @@ def clean(rows):
     return res[:TOP]
 
 def us():
+    if screen is None:
+        return []
     try:
         res = screen("global_value", use_llm=False, market="us", max_output=15)
     except TypeError:
@@ -73,8 +79,8 @@ def saudi():
     return top
 
 dj = pathlib.Path("data.json")
-old = json.loads(dj.read_text()) if dj.exists() else {}
-data = {"updated": datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")}
+old = json.loads(dj.read_text(encoding="utf-8")) if dj.exists() else {}
+data = {"updated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
 for key, fn in (("sa", saudi), ("us", us)):
     try:
         rows = fn()
@@ -88,7 +94,7 @@ for key, fn in (("sa", saudi), ("us", us)):
     else:
         data["updated_" + key] = data["updated"]
 
-dj.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+dj.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
 HTML = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
