@@ -52,8 +52,20 @@ jobs:
           US_PM_OUT: "out/us-premarket.json"
           TELEGRAM_BOT_TOKEN: "${{ secrets.TELEGRAM_BOT_TOKEN }}"
           TELEGRAM_CHAT_ID: "${{ secrets.TELEGRAM_CHAT_ID }}"
-          SEND_TELEGRAM: "1"
-        run: python scripts/generate_us_premarket.py
+          SEND_TELEGRAM: "${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}"
+        run: |
+          python scripts/generate_us_premarket.py
+          python - <<'PY'
+          import json
+          p = "out/us-premarket.json"
+          with open(p, "r", encoding="utf-8") as f:
+              d = json.load(f)
+          print("generated_at:", d.get("generated_at") or d.get("timestamp") or "missing")
+          rows = d.get("rows") or d.get("items") or d.get("data") or []
+          print("rows_count:", len(rows))
+          if rows and isinstance(rows, list):
+              print("sample_keys:", list(rows[0].keys()))
+          PY
 
       - name: Push scanner-queues.json & us-premarket.json to flip-desk
         env:
