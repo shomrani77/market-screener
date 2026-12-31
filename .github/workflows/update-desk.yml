@@ -25,11 +25,12 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Install dependencies & build scanner-queues.json
+      - name: Install dependencies & build desk outputs
         env:
           ENABLE_YF_QUEUES: "1"
           PYTHONPATH: "."
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           if [ -f scripts/build.py ]; then
@@ -37,6 +38,13 @@ jobs:
           elif [ -f build.py ]; then
             python build.py || echo "build.py failed, continuing..."
           fi
+          if [ -f scripts/export_flip_desk.py ]; then
+            python scripts/export_flip_desk.py
+          fi
+          if [ -f scripts/export_quad_desk.py ]; then
+            python scripts/export_quad_desk.py
+          fi
+          ls -la out || true
 
       - name: Generate US Pre-Market JSON
         env:
@@ -58,26 +66,20 @@ jobs:
           fi
           rm -rf /tmp/flip-desk
           git clone --depth 1 https://x-access-token:${FLIP_DESK_TOKEN}@github.com/shomrani77/flip-desk.git /tmp/flip-desk
-          if [ -f "out/scanner-queues.json" ]; then
-            cp out/scanner-queues.json /tmp/flip-desk/scanner-queues.json
-          elif [ -f "scanner-queues.json" ]; then
-            cp scanner-queues.json /tmp/flip-desk/scanner-queues.json
-          fi
-          if [ -f "out/us-premarket.json" ]; then
-            cp out/us-premarket.json /tmp/flip-desk/us-premarket.json
-          fi
-          if [ -f "out/quad-data.json" ]; then
-            cp out/quad-data.json /tmp/flip-desk/quad-data.json
-          elif [ -f "quad-data.json" ]; then
-            cp quad-data.json /tmp/flip-desk/quad-data.json
-          fi
+          for f in scanner-queues.json us-premarket.json quad-data.json; do
+            if [ -f "out/$f" ]; then
+              cp "out/$f" "/tmp/flip-desk/$f"
+            elif [ -f "$f" ]; then
+              cp "$f" "/tmp/flip-desk/$f"
+            fi
+          done
           cd /tmp/flip-desk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git status --short
-          if [ -f scanner-queues.json ]; then git add -f scanner-queues.json; fi
-          if [ -f us-premarket.json ]; then git add -f us-premarket.json; fi
-          if [ -f quad-data.json ]; then git add -f quad-data.json; fi
+          for f in scanner-queues.json us-premarket.json quad-data.json; do
+            if [ -f "$f" ]; then git add -f "$f"; fi
+          done
           if ! git diff --cached --quiet; then
             git commit -m "chore: update scanner queues, quad data, and us-premarket.json"
             git push origin main
