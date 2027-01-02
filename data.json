@@ -1,5 +1,5 @@
 {
- "updated": "2027-01-01 02:00 UTC",
+ "updated": "2027-01-02 02:08 UTC",
  "sa": {
   "rows": [
    {
@@ -79,7 +79,7 @@
     "الاسم": "Dar Alarkan Real Estate Develop",
     "القطاع": "Real Estate",
     "السعر": 19.56,
-    "PE": 17.31,
+    "PE": 17.16,
     "PB": 0.92,
     "التوزيعات %": "—"
    },
@@ -140,7 +140,7 @@
   ],
   "stale": false
  },
- "updated_sa": "2027-01-01 02:00 UTC",
+ "updated_sa": "2027-01-02 02:08 UTC",
  "us": {
   "rows": [
    {
@@ -296,5 +296,5 @@
   ],
   "stale": false
  },
- "updated_us": "2027-01-01 02:00 UTC"
+ "updated_us": "2027-01-02 02:08 UTC"
 }
